@@ -108,6 +108,7 @@ struct AppState {
 }
 
 pub fn run(opts: CliOptions) -> ExitCode {
+    let _ = opts.disable_dmabuf;
     if activate_existing_instance() {
         return ExitCode::SUCCESS;
     }
@@ -131,7 +132,7 @@ pub fn run(opts: CliOptions) -> ExitCode {
 
     {
         let menu_proxy = proxy.clone();
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
             let id = event.id.0;
             if id == TRAY_TOGGLE_ID {
                 let _ = menu_proxy.send_event(AppEvent::TrayToggle);
@@ -140,7 +141,7 @@ pub fn run(opts: CliOptions) -> ExitCode {
             } else {
                 let _ = menu_proxy.send_event(AppEvent::MenuAction(id));
             }
-        }));
+        })));
     }
 
     let window_icon = Icon::from_rgba(render_app_icon_rgba(64, false), 64, 64).ok();
