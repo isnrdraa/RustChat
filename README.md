@@ -17,13 +17,13 @@ RustChat is a lightweight WhatsApp Web desktop client written in Rust. It uses G
 
 Download the latest release assets from [GitHub Releases](https://github.com/isnrdraa/RustChat/releases):
 
-- **Debian / Ubuntu (`amd64` and `arm64`)** (`rustchat_*_<arch>.deb`):
+- **Debian / Ubuntu (`amd64` and `arm64` — `arm64` untested)** (`rustchat_*_<arch>.deb`):
 
   ```bash
   sudo apt install ./rustchat_*.deb
   ```
 
-- **Windows 10 / 11** (`rustchat_*_x64-setup.exe`):
+- **Windows 10 / 11 (`x64` — untested)** (`rustchat_*_x64-setup.exe`):
   Run the installer and follow the setup wizard. It installs per-user under `%LOCALAPPDATA%\Programs\RustChat` without requiring administrator privileges. Windows 10/11 includes WebView2 Runtime on up-to-date systems; if missing, install the Microsoft Edge WebView2 Evergreen Runtime.
 
 ## Build from Source
