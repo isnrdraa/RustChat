@@ -49,7 +49,7 @@ struct UiState {
     tray: Option<TrayHandle>,
     privacy_blur: Rc<Cell<bool>>,
     notif_click_tx: async_channel::Sender<String>,
-    updating_buttons: bool,
+    updating_buttons: Rc<Cell<bool>>,
     enable_devtools: bool,
 }
 
@@ -204,6 +204,7 @@ pub fn build_ui(
 
     let (notif_click_tx, notif_click_rx) = async_channel::unbounded::<String>();
     let privacy_blur = Rc::new(Cell::new(false));
+    let updating_buttons = Rc::new(Cell::new(false));
 
     let state = Rc::new(RefCell::new(UiState {
         window: window.clone(),
@@ -222,7 +223,7 @@ pub fn build_ui(
         tray: tray_handle,
         privacy_blur,
         notif_click_tx,
-        updating_buttons: false,
+        updating_buttons: Rc::clone(&updating_buttons),
         enable_devtools,
     }));
 
@@ -233,8 +234,9 @@ pub fn build_ui(
 
     {
         let state = Rc::clone(&state);
+        let updating = Rc::clone(&updating_buttons);
         privacy_btn.connect_toggled(move |btn| {
-            if state.borrow().updating_buttons {
+            if updating.get() {
                 return;
             }
             set_privacy_blur(&state, btn.is_active());
@@ -497,16 +499,24 @@ fn update_privacy_button_ui(privacy_btn: &gtk::ToggleButton, enabled: bool, lang
 }
 
 fn set_privacy_blur(state: &Rc<RefCell<UiState>>, enabled: bool) {
-    let (lang, privacy_btn, webviews) = {
-        let mut st = state.borrow_mut();
+    let (lang, updating_buttons, privacy_btn, webviews) = {
+        let st = state.borrow();
         st.privacy_blur.set(enabled);
-        st.updating_buttons = true;
-        st.widgets.privacy_btn.set_active(enabled);
-        st.updating_buttons = false;
         let lang = st.config.borrow().resolved_language();
         let webviews: Vec<WebView> = st.loaded_webviews.values().cloned().collect();
-        (lang, st.widgets.privacy_btn.clone(), webviews)
+        (
+            lang,
+            Rc::clone(&st.updating_buttons),
+            st.widgets.privacy_btn.clone(),
+            webviews,
+        )
     };
+
+    // Toggle widget state outside any RefCell borrow so GTK's synchronous
+    // `toggled` signal cannot re-enter `state`.
+    updating_buttons.set(true);
+    privacy_btn.set_active(enabled);
+    updating_buttons.set(false);
 
     update_privacy_button_ui(&privacy_btn, enabled, lang);
     for wv in webviews {
@@ -765,21 +775,24 @@ fn apply_theme(state: &Rc<RefCell<UiState>>, allow_reload_fallback: bool) {
 }
 
 fn rebuild_profile_bar(state: &Rc<RefCell<UiState>>) {
-    let (profile_bar, profiles, active_id, unread_counts) = {
+    let (profile_bar, updating_buttons, profiles, active_id, unread_counts) = {
         let mut st = state.borrow_mut();
-        for child in st.profile_bar.children() {
-            st.profile_bar.remove(&child);
-        }
         st.profile_buttons.clear();
         let cfg = st.config.borrow();
         (
             st.profile_bar.clone(),
+            Rc::clone(&st.updating_buttons),
             cfg.profiles.clone(),
             cfg.active_profile_id.clone(),
             st.unread_counts.clone(),
         )
     };
 
+    for child in profile_bar.children() {
+        profile_bar.remove(&child);
+    }
+
+    let mut new_buttons = HashMap::new();
     for profile in profiles {
         let label = format_profile_label(&profile.name, unread_counts.get(&profile.id).copied());
         let btn = gtk::ToggleButton::with_label(&label);
@@ -787,8 +800,9 @@ fn rebuild_profile_bar(state: &Rc<RefCell<UiState>>) {
 
         let pid = profile.id.clone();
         let state_clone = Rc::clone(state);
+        let updating = Rc::clone(&updating_buttons);
         btn.connect_toggled(move |b| {
-            if state_clone.borrow().updating_buttons {
+            if updating.get() {
                 return;
             }
             if b.is_active() {
@@ -797,17 +811,18 @@ fn rebuild_profile_bar(state: &Rc<RefCell<UiState>>) {
                 // Keep at least the active profile toggle depressed when clicked again.
                 let is_current = state_clone.borrow().config.borrow().active_profile_id == pid;
                 if is_current {
-                    state_clone.borrow_mut().updating_buttons = true;
+                    updating.set(true);
                     b.set_active(true);
-                    state_clone.borrow_mut().updating_buttons = false;
+                    updating.set(false);
                 }
             }
         });
 
         profile_bar.pack_start(&btn, false, false, 0);
-        state.borrow_mut().profile_buttons.insert(profile.id, btn);
+        new_buttons.insert(profile.id, btn);
     }
 
+    state.borrow_mut().profile_buttons = new_buttons;
     profile_bar.show_all();
 }
 
@@ -865,16 +880,8 @@ fn select_profile(state: &Rc<RefCell<UiState>>, profile_id: &str) {
             .insert(profile_id.to_string(), wv);
     }
 
-    {
-        let mut st = state.borrow_mut();
-        st.stack.set_visible_child_name(profile_id);
-
-        st.updating_buttons = true;
-        for (id, btn) in &st.profile_buttons {
-            btn.set_active(id == profile_id);
-        }
-        st.updating_buttons = false;
-
+    let (stack, updating_buttons, buttons) = {
+        let st = state.borrow();
         {
             let mut cfg = st.config.borrow_mut();
             if cfg.active_profile_id != profile_id {
@@ -885,7 +892,21 @@ fn select_profile(state: &Rc<RefCell<UiState>>, profile_id: &str) {
                 }
             }
         }
+        let buttons: Vec<(String, gtk::ToggleButton)> = st
+            .profile_buttons
+            .iter()
+            .map(|(id, btn)| (id.clone(), btn.clone()))
+            .collect();
+        (st.stack.clone(), Rc::clone(&st.updating_buttons), buttons)
+    };
+
+    stack.set_visible_child_name(profile_id);
+
+    updating_buttons.set(true);
+    for (id, btn) in buttons {
+        btn.set_active(id == profile_id);
     }
+    updating_buttons.set(false);
 
     refresh_profile_labels_and_title(state);
 }
@@ -1251,15 +1272,16 @@ fn show_remove_profile_dialog(state: &Rc<RefCell<UiState>>) {
         .remove_profile(&active_id);
     match removal_result {
         Ok(_) => {
-            let next_active_id = {
+            let (stack, removed_wv, next_active_id) = {
                 let mut st = state.borrow_mut();
-                if let Some(wv) = st.loaded_webviews.remove(&active_id) {
-                    st.stack.remove(&wv);
-                }
+                let removed_wv = st.loaded_webviews.remove(&active_id);
                 st.unread_counts.remove(&active_id);
                 let next = st.config.borrow().active_profile_id.clone();
-                next
+                (st.stack.clone(), removed_wv, next)
             };
+            if let Some(wv) = removed_wv {
+                stack.remove(&wv);
+            }
             AppConfig::delete_profile_storage(&active_id);
             rebuild_profile_bar(state);
             select_profile(state, &next_active_id);
