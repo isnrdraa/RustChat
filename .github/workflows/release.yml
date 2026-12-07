@@ -58,6 +58,10 @@ jobs:
       - name: Run unit tests
         run: cargo test
 
+      - name: Install NSIS
+        shell: pwsh
+        run: choco install nsis -y --no-progress
+
       - name: Build Windows NSIS installer
         shell: pwsh
         run: ./packaging/windows/build-installer.ps1
