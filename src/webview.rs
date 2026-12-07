@@ -439,18 +439,41 @@ pub fn apply_webview_theme(webview: &WebView, theme: ThemeMode, allow_reload_fal
     webview.run_javascript(&script, gio::Cancellable::NONE, |_| {});
 }
 
-/// Builds a JS snippet that toggles privacy blur across WhatsApp Web content.
+/// Builds a JS snippet that toggles privacy blur across sensitive WhatsApp Web elements
+/// with hover-to-reveal on individual items.
 pub fn privacy_blur_script(enabled: bool) -> String {
     if enabled {
         r#"(function() {
   try {
     var id = 'rustchat-privacy-blur';
-    if (!document.getElementById(id)) {
-      var style = document.createElement('style');
+    var css = [
+      '#pane-side [role="listitem"],',
+      '#pane-side [role="row"],',
+      '#main header,',
+      '#main [role="row"],',
+      '#main footer [contenteditable="true"],',
+      '[data-animate-media-viewer="true"] img,',
+      '[data-animate-media-viewer="true"] video {',
+      '  filter: blur(7px) !important;',
+      '  transition: filter 120ms ease !important;',
+      '}',
+      '#pane-side [role="listitem"]:hover,',
+      '#pane-side [role="row"]:hover,',
+      '#main header:hover,',
+      '#main [role="row"]:hover,',
+      '#main footer [contenteditable="true"]:hover,',
+      '[data-animate-media-viewer="true"] img:hover,',
+      '[data-animate-media-viewer="true"] video:hover {',
+      '  filter: none !important;',
+      '}'
+    ].join('\n');
+    var style = document.getElementById(id);
+    if (!style) {
+      style = document.createElement('style');
       style.id = id;
-      style.textContent = '#app, #side, #main, body > div { filter: blur(12px) !important; transition: filter 120ms ease; }';
       (document.head || document.documentElement).appendChild(style);
     }
+    style.textContent = css;
   } catch (_) {}
 })();"#
             .to_string()
@@ -519,10 +542,15 @@ mod tests {
     fn test_privacy_blur_script() {
         let on_js = privacy_blur_script(true);
         assert!(on_js.contains("rustchat-privacy-blur"));
-        assert!(on_js.contains("blur(12px)"));
+        assert!(on_js.contains("blur(7px)"));
+        assert!(on_js.contains(":hover"));
+        assert!(on_js.contains("#pane-side"));
+        assert!(on_js.contains("#main [role=\"row\"]"));
+        assert!(!on_js.contains("#app"));
+        assert!(!on_js.contains("body > div"));
 
         let off_js = privacy_blur_script(false);
         assert!(off_js.contains("rustchat-privacy-blur"));
-        assert!(!off_js.contains("blur(12px)"));
+        assert!(!off_js.contains("blur(7px)"));
     }
 }
