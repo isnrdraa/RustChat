@@ -10,6 +10,7 @@ RustChat is a lightweight WhatsApp Web desktop client written in Rust. It uses G
 - **Privacy blur mode**: icon-only toggle button or `Ctrl+Shift+B` blurs sensitive chat content with hover-to-reveal on individual items.
 - **Bilingual UI (English / Bahasa Indonesia)**: live switcher in the menu, `--lang <en|id>` flag, or automatic detection from system locale.
 - **System tray and clickable notifications**: close-to-tray keeps WhatsApp running in the background; clicking a desktop notification restores the window and focuses the matching profile.
+- **Optional autostart on login**: toggleable in the menu (`Start on Login`) to launch minimized in the system tray via `--start-minimized`.
 - **Single-instance**: launching `rustchat` again brings the existing window (including from the tray) to the front.
 
 ## Prebuilt Installers (Linux & Windows)
@@ -77,6 +78,7 @@ pwsh ./packaging/windows/build-installer.ps1
 | `--profile <NAME\|ID>` | Open a specific profile on startup |
 | `--lang <en\|id>` | Set UI language (`en` or `id`) |
 | `--no-tray` | Disable system tray icon and close-to-tray |
+| `--start-minimized` | Start hidden in the system tray |
 | `--disable-dmabuf` | Disable WebKitGTK DMABUF renderer on Linux (GPU/Wayland workaround) |
 | `--devtools` | Enable WebView inspector / DevTools |
 | `-h`, `--help` | Show CLI help |

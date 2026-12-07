@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod config;
 mod i18n;
 mod platform;
@@ -16,6 +17,7 @@ pub struct CliOptions {
     pub enable_devtools: bool,
     pub disable_dmabuf: bool,
     pub enable_tray: bool,
+    pub start_minimized: bool,
 }
 
 fn default_cli_language() -> Language {
@@ -29,6 +31,7 @@ fn parse_cli(args: &[String]) -> CliOptions {
         enable_devtools: false,
         disable_dmabuf: false,
         enable_tray: true,
+        start_minimized: false,
     };
     let mut help_requested = false;
 
@@ -44,6 +47,7 @@ fn parse_cli(args: &[String]) -> CliOptions {
             "--devtools" => opts.enable_devtools = true,
             "--disable-dmabuf" => opts.disable_dmabuf = true,
             "--no-tray" => opts.enable_tray = false,
+            "--start-minimized" => opts.start_minimized = true,
             "--profile" => {
                 i += 1;
                 if i >= args.len() {

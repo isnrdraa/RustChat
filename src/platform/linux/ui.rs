@@ -30,6 +30,7 @@ struct TranslatableWidgets {
     move_right_item: gtk::ModelButton,
     clear_cache_item: gtk::ModelButton,
     change_downloads_item: gtk::ModelButton,
+    autostart_item: gtk::ModelButton,
     zoom_in_item: gtk::ModelButton,
     zoom_out_item: gtk::ModelButton,
     zoom_reset_item: gtk::ModelButton,
@@ -65,7 +66,7 @@ pub fn build_ui(
     initial_language: Option<Language>,
     enable_devtools: bool,
     enable_tray: bool,
-) -> gtk::ApplicationWindow {
+) -> (gtk::ApplicationWindow, bool) {
     let mut cfg = AppConfig::load();
     if let Some(lang) = initial_language {
         cfg.language = Some(lang);
@@ -125,6 +126,7 @@ pub fn build_ui(
     let clear_cache_item = gtk::ModelButton::new();
     let sep1 = gtk::Separator::new(gtk::Orientation::Horizontal);
     let change_downloads_item = gtk::ModelButton::new();
+    let autostart_item = gtk::ModelButton::new();
     let sep2 = gtk::Separator::new(gtk::Orientation::Horizontal);
     let zoom_in_item = gtk::ModelButton::new();
     let zoom_out_item = gtk::ModelButton::new();
@@ -139,6 +141,7 @@ pub fn build_ui(
     popover_box.pack_start(&clear_cache_item, false, false, 0);
     popover_box.pack_start(&sep1, false, false, 4);
     popover_box.pack_start(&change_downloads_item, false, false, 0);
+    popover_box.pack_start(&autostart_item, false, false, 0);
     popover_box.pack_start(&sep2, false, false, 4);
     popover_box.pack_start(&zoom_in_item, false, false, 0);
     popover_box.pack_start(&zoom_out_item, false, false, 0);
@@ -193,6 +196,7 @@ pub fn build_ui(
         move_right_item: move_right_item.clone(),
         clear_cache_item: clear_cache_item.clone(),
         change_downloads_item: change_downloads_item.clone(),
+        autostart_item: autostart_item.clone(),
         zoom_in_item: zoom_in_item.clone(),
         zoom_out_item: zoom_out_item.clone(),
         zoom_reset_item: zoom_reset_item.clone(),
@@ -357,6 +361,15 @@ pub fn build_ui(
     {
         let state = Rc::clone(&state);
         let popover = popover.clone();
+        autostart_item.connect_clicked(move |_| {
+            popover.popdown();
+            toggle_autostart(&state);
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        let popover = popover.clone();
         zoom_in_item.connect_clicked(move |_| {
             popover.popdown();
             adjust_active_zoom(&state, 0.1);
@@ -486,7 +499,8 @@ pub fn build_ui(
         });
     }
 
-    window
+    let tray_active = state.borrow().tray.is_some();
+    (window, tray_active)
 }
 
 fn apply_language(state: &Rc<RefCell<UiState>>) {
@@ -531,6 +545,9 @@ fn apply_language(state: &Rc<RefCell<UiState>>) {
     widgets
         .change_downloads_item
         .set_label(lang.menu_change_downloads());
+    widgets
+        .autostart_item
+        .set_label(lang.menu_autostart(crate::autostart::is_enabled()));
     widgets.zoom_in_item.set_label(lang.menu_zoom_in());
     widgets.zoom_out_item.set_label(lang.menu_zoom_out());
     widgets.zoom_reset_item.set_label(lang.menu_zoom_reset());
@@ -1514,6 +1531,27 @@ fn show_change_downloads_dialog(state: &Rc<RefCell<UiState>>) {
             show_info_banner(state, &msg, Some(resolved));
         }
         Err(err) => show_error_dialog(&parent, &err.localized(lang)),
+    }
+}
+
+fn toggle_autostart(state: &Rc<RefCell<UiState>>) {
+    let (parent, lang) = {
+        let st = state.borrow();
+        let lang = st.config.borrow().resolved_language();
+        (st.window.clone(), lang)
+    };
+    let next = !crate::autostart::is_enabled();
+    match crate::autostart::set_enabled(next) {
+        Ok(()) => {
+            apply_language(state);
+            let msg = if next {
+                lang.banner_autostart_enabled()
+            } else {
+                lang.banner_autostart_disabled()
+            };
+            show_info_banner(state, msg, None);
+        }
+        Err(err) => show_error_dialog(&parent, &err),
     }
 }
 

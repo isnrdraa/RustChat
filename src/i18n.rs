@@ -142,6 +142,15 @@ impl Language {
         }
     }
 
+    pub fn menu_autostart(self, enabled: bool) -> &'static str {
+        match (self, enabled) {
+            (Self::En, true) => "Start on Login: On",
+            (Self::En, false) => "Start on Login: Off",
+            (Self::Id, true) => "Mulai Saat Login: Aktif",
+            (Self::Id, false) => "Mulai Saat Login: Nonaktif",
+        }
+    }
+
     pub fn menu_zoom_in(self) -> &'static str {
         match self {
             Self::En => "Zoom In (Ctrl++)",
@@ -195,6 +204,20 @@ impl Language {
         match self {
             Self::En => format!("Cache cleared for '{profile_name}'."),
             Self::Id => format!("Cache profil '{profile_name}' dibersihkan."),
+        }
+    }
+
+    pub fn banner_autostart_enabled(self) -> &'static str {
+        match self {
+            Self::En => "Autostart on login enabled (starts minimized in tray).",
+            Self::Id => "Mulai otomatis saat login diaktifkan (mulai di tray).",
+        }
+    }
+
+    pub fn banner_autostart_disabled(self) -> &'static str {
+        match self {
+            Self::En => "Autostart on login disabled.",
+            Self::Id => "Mulai otomatis saat login dinonaktifkan.",
         }
     }
 
@@ -408,6 +431,7 @@ OPTIONS:
     --profile <NAME|ID>   Launch directly into the specified profile
     --lang <en|id>        Set UI language (English or Bahasa Indonesia)
     --no-tray             Disable system tray icon and close-to-tray behavior
+    --start-minimized     Start hidden in the system tray
     --disable-dmabuf      Disable WebKitGTK DMABUF renderer (for GPU/Wayland issues)
     --devtools            Enable WebKit Inspector / DevTools
     -h, --help            Show this help message
@@ -431,6 +455,7 @@ OPSI:
     --profile <NAMA|ID>   Buka langsung profil tertentu saat startup
     --lang <en|id>        Atur bahasa antarmuka (English atau Bahasa Indonesia)
     --no-tray             Nonaktifkan ikon system tray dan close-to-tray
+    --start-minimized     Mulai tersembunyi di system tray
     --disable-dmabuf      Nonaktifkan DMABUF renderer WebKitGTK (untuk masalah GPU/Wayland)
     --devtools            Aktifkan WebKit Inspector / DevTools
     -h, --help            Tampilkan pesan bantuan ini
@@ -564,6 +589,17 @@ mod tests {
         assert_ne!(
             en.banner_cache_cleared("Work"),
             id.banner_cache_cleared("Work")
+        );
+        assert_ne!(en.menu_autostart(true), id.menu_autostart(true));
+        assert_ne!(en.menu_autostart(false), id.menu_autostart(false));
+        assert_ne!(en.menu_autostart(true), en.menu_autostart(false));
+        assert_ne!(
+            en.banner_autostart_enabled(),
+            id.banner_autostart_enabled()
+        );
+        assert_ne!(
+            en.banner_autostart_disabled(),
+            id.banner_autostart_disabled()
         );
     }
 }

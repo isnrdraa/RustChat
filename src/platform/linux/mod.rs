@@ -19,6 +19,7 @@ pub fn run(opts: CliOptions, program_arg: &str) -> ExitCode {
     let initial_language = opts.initial_language;
     let enable_devtools = opts.enable_devtools;
     let enable_tray = opts.enable_tray;
+    let start_minimized = opts.start_minimized;
 
     app.connect_activate(move |app| {
         if let Some(win) = app.windows().into_iter().next() {
@@ -26,7 +27,7 @@ pub fn run(opts: CliOptions, program_arg: &str) -> ExitCode {
             win.present();
             return;
         }
-        let win = ui::build_ui(
+        let (win, tray_active) = ui::build_ui(
             app,
             initial_profile.clone(),
             initial_language,
@@ -34,6 +35,9 @@ pub fn run(opts: CliOptions, program_arg: &str) -> ExitCode {
             enable_tray,
         );
         win.show_all();
+        if start_minimized && tray_active {
+            win.hide();
+        }
     });
 
     let code = app.run_with_args(&[program_arg]);

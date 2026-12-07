@@ -38,6 +38,7 @@ const MENU_MOVE_LEFT: &str = "menu.move_left";
 const MENU_MOVE_RIGHT: &str = "menu.move_right";
 const MENU_CLEAR_CACHE: &str = "menu.clear_cache";
 const MENU_CHANGE_DOWNLOADS: &str = "menu.change_downloads";
+const MENU_AUTOSTART: &str = "menu.autostart";
 const MENU_ZOOM_IN: &str = "menu.zoom_in";
 const MENU_ZOOM_OUT: &str = "menu.zoom_out";
 const MENU_ZOOM_RESET: &str = "menu.zoom_reset";
@@ -155,10 +156,11 @@ pub fn run(opts: CliOptions) -> ExitCode {
         .with_inner_size(LogicalSize::new(cfg.window_width, cfg.window_height))
         .with_window_icon(window_icon)
         .with_theme(Some(to_tao_theme(cfg.theme)))
+        .with_visible(!opts.start_minimized)
         .build(&event_loop)
         .expect("Failed to create Windows window");
 
-    let tray = if opts.enable_tray {
+    let mut tray = if opts.enable_tray {
         match WindowsTray::spawn(startup_lang, proxy.clone()) {
             Ok(t) => Some(t),
             Err(err) => {
@@ -169,6 +171,14 @@ pub fn run(opts: CliOptions) -> ExitCode {
     } else {
         None
     };
+
+    if opts.start_minimized {
+        if let Some(ref mut t) = tray {
+            t.set_window_visible(false);
+        } else {
+            window.set_visible(true);
+        }
+    }
 
     let ui_shell_dir = dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -805,6 +815,7 @@ fn handle_menu_action(state: &mut AppState, id: &str) {
         MENU_MOVE_RIGHT => move_active_profile(state, 1),
         MENU_CLEAR_CACHE => clear_active_profile_cache(state),
         MENU_CHANGE_DOWNLOADS => choose_downloads_folder(state),
+        MENU_AUTOSTART => toggle_autostart(state),
         MENU_ZOOM_IN => adjust_zoom(state, 0.1),
         MENU_ZOOM_OUT => adjust_zoom(state, -0.1),
         MENU_ZOOM_RESET => reset_zoom(state),
@@ -891,6 +902,22 @@ fn choose_downloads_folder(state: &mut AppState) {
     }
 }
 
+fn toggle_autostart(state: &mut AppState) {
+    let lang = state.config.borrow().resolved_language();
+    let next = !crate::autostart::is_enabled();
+    match crate::autostart::set_enabled(next) {
+        Ok(()) => {
+            let msg = if next {
+                lang.banner_autostart_enabled()
+            } else {
+                lang.banner_autostart_disabled()
+            };
+            push_topbar_state(state, Some(msg), false);
+        }
+        Err(err) => show_error_modal(state, &err),
+    }
+}
+
 fn show_popup_menu(state: &AppState) {
     let lang = state.config.borrow().resolved_language();
     let rename = MenuItem::with_id(MenuId::new(MENU_RENAME), lang.menu_rename_profile(), true, None);
@@ -920,6 +947,12 @@ fn show_popup_menu(state: &AppState) {
         true,
         None,
     );
+    let autostart = MenuItem::with_id(
+        MenuId::new(MENU_AUTOSTART),
+        lang.menu_autostart(crate::autostart::is_enabled()),
+        true,
+        None,
+    );
     let sep2 = PredefinedMenuItem::separator();
     let zoom_in = MenuItem::with_id(MenuId::new(MENU_ZOOM_IN), lang.menu_zoom_in(), true, None);
     let zoom_out = MenuItem::with_id(MenuId::new(MENU_ZOOM_OUT), lang.menu_zoom_out(), true, None);
@@ -936,6 +969,7 @@ fn show_popup_menu(state: &AppState) {
         &clear_cache,
         &sep1,
         &change_downloads,
+        &autostart,
         &sep2,
         &zoom_in,
         &zoom_out,
