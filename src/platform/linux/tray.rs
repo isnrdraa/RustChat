@@ -1,4 +1,5 @@
 use crate::i18n::Language;
+use crate::web_common::render_app_icon_rgba;
 use ksni::blocking::TrayMethods;
 
 const TRAY_ICON_SIZE: i32 = 32;
@@ -127,15 +128,10 @@ impl TrayHandle {
 
 /// Renders a 32x32 ARGB32 geometric tray icon matching `assets/icons/rustchat.svg`.
 pub fn render_tray_icon(has_unread: bool) -> ksni::Icon {
-    let size = TRAY_ICON_SIZE as usize;
-    let mut data = vec![0u8; size * size * 4];
-
-    for y in 0..size {
-        for x in 0..size {
-            let argb = sample_tray_pixel(x as f32 + 0.5, y as f32 + 0.5, has_unread);
-            let offset = (y * size + x) * 4;
-            data[offset..offset + 4].copy_from_slice(&argb);
-        }
+    let mut data = render_app_icon_rgba(TRAY_ICON_SIZE as u32, has_unread);
+    let (chunks, _) = data.as_chunks_mut::<4>();
+    for pixel in chunks {
+        pixel.rotate_right(1); // RGBA -> ARGB
     }
 
     ksni::Icon {
@@ -143,71 +139,6 @@ pub fn render_tray_icon(has_unread: bool) -> ksni::Icon {
         height: TRAY_ICON_SIZE,
         data,
     }
-}
-
-fn sample_tray_pixel(x: f32, y: f32, has_unread: bool) -> [u8; 4] {
-    if has_unread {
-        let dx = x - 25.0;
-        let dy = y - 7.0;
-        let dist_sq = dx * dx + dy * dy;
-        if dist_sq <= 4.2 * 4.2 {
-            return [255, 0xEF, 0x44, 0x44];
-        }
-        if dist_sq <= 5.5 * 5.5 {
-            return [255, 0xFF, 0xFF, 0xFF];
-        }
-    }
-
-    if !inside_rounded_rect(x, y, 2.0, 2.0, 30.0, 30.0, 7.0) {
-        return [0, 0, 0, 0];
-    }
-
-    let in_bubble_body = inside_rounded_rect(x, y, 8.5, 9.0, 23.5, 21.5, 2.5);
-    let in_bubble_tail = (9.5..=14.5).contains(&x)
-        && (21.0..=24.5).contains(&y)
-        && (y - 21.0) <= (14.5 - x) * 0.9;
-
-    if in_bubble_body || in_bubble_tail {
-        let in_bar_1 = (11.5..=20.5).contains(&x) && (12.5..=14.3).contains(&y);
-        let in_bar_2 = (11.5..=17.5).contains(&x) && (16.0..=17.8).contains(&y);
-        if in_bar_1 || in_bar_2 {
-            return [255, 0x00, 0xA8, 0x84];
-        }
-        return [255, 0xFF, 0xFF, 0xFF];
-    }
-
-    [255, 0x00, 0xA8, 0x84]
-}
-
-fn inside_rounded_rect(
-    x: f32,
-    y: f32,
-    left: f32,
-    top: f32,
-    right: f32,
-    bottom: f32,
-    radius: f32,
-) -> bool {
-    if x < left || x > right || y < top || y > bottom {
-        return false;
-    }
-    let cx = if x < left + radius {
-        left + radius
-    } else if x > right - radius {
-        right - radius
-    } else {
-        return true;
-    };
-    let cy = if y < top + radius {
-        top + radius
-    } else if y > bottom - radius {
-        bottom - radius
-    } else {
-        return true;
-    };
-    let dx = x - cx;
-    let dy = y - cy;
-    dx * dx + dy * dy <= radius * radius
 }
 
 #[cfg(test)]
@@ -221,7 +152,10 @@ mod tests {
 
         assert_eq!(normal.width, TRAY_ICON_SIZE);
         assert_eq!(normal.height, TRAY_ICON_SIZE);
-        assert_eq!(normal.data.len(), (TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4) as usize);
+        assert_eq!(
+            normal.data.len(),
+            (TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4) as usize
+        );
 
         assert_eq!(unread.width, TRAY_ICON_SIZE);
         assert_eq!(unread.height, TRAY_ICON_SIZE);

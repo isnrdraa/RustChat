@@ -1,7 +1,7 @@
 use crate::config::{AppConfig, ThemeMode};
 use crate::i18n::Language;
-use crate::tray::{TrayCommand, TrayHandle};
-use crate::webview::{
+use super::tray::{TrayCommand, TrayHandle};
+use super::webview::{
     apply_webview_privacy_blur, apply_webview_theme, create_profile_webview, open_directory,
 };
 use gdk::prelude::*;
@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use webkit2gtk::{WebView, WebViewExt};
 
-const APP_ICON_SVG: &[u8] = include_bytes!("../assets/icons/rustchat.svg");
+const APP_ICON_SVG: &[u8] = include_bytes!("../../../assets/icons/rustchat.svg");
 
 #[derive(Clone)]
 struct TranslatableWidgets {

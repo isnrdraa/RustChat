@@ -2,21 +2,33 @@
 name = "rustchat"
 version = "1.0.0"
 edition = "2021"
-description = "Lightweight pure-Rust WhatsApp Web desktop client for Linux with multi-profile support"
+description = "Lightweight pure-Rust WhatsApp Web desktop client for Linux and Windows with multi-profile support"
 
 [dependencies]
 async-channel = "2"
 dirs = "6"
+notify-rust = "4"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+url = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
 gdk = "0.19"
 gio = "0.22"
 glib = "0.22"
 gtk = { version = "0.19", features = ["v3_24"] }
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
-notify-rust = "4"
-serde = { version = "1", features = ["derive"] }
-toml = "0.8"
-url = "2"
 webkit2gtk = { version = "3.1", features = ["v2_38"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+serde_json = "1"
+tao = "0.38"
+tray-icon = "0.28"
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+wry = "0.58"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 lto = "thin"

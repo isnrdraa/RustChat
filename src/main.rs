@@ -1,23 +1,21 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod config;
 mod i18n;
-mod tray;
-mod ui;
-mod webview;
+mod platform;
+mod web_common;
 
-use gio::prelude::*;
-use gtk::prelude::*;
 use i18n::Language;
-use std::process;
+use std::process::{self, ExitCode};
 
-const APP_ID: &str = "id.rustchat.App";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-struct CliOptions {
-    initial_profile: Option<String>,
-    initial_language: Option<Language>,
-    enable_devtools: bool,
-    disable_dmabuf: bool,
-    enable_tray: bool,
+pub struct CliOptions {
+    pub initial_profile: Option<String>,
+    pub initial_language: Option<Language>,
+    pub enable_devtools: bool,
+    pub disable_dmabuf: bool,
+    pub enable_tray: bool,
 }
 
 fn default_cli_language() -> Language {
@@ -121,36 +119,9 @@ fn parse_cli(args: &[String]) -> CliOptions {
     opts
 }
 
-fn main() -> glib::ExitCode {
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let opts = parse_cli(&args);
-
-    if opts.disable_dmabuf {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-    }
-
-    let app = gtk::Application::new(Some(APP_ID), gio::ApplicationFlags::FLAGS_NONE);
-    let initial_profile = opts.initial_profile;
-    let initial_language = opts.initial_language;
-    let enable_devtools = opts.enable_devtools;
-    let enable_tray = opts.enable_tray;
-
-    app.connect_activate(move |app| {
-        if let Some(win) = app.windows().into_iter().next() {
-            win.show();
-            win.present();
-            return;
-        }
-        let win = ui::build_ui(
-            app,
-            initial_profile.clone(),
-            initial_language,
-            enable_devtools,
-            enable_tray,
-        );
-        win.show_all();
-    });
-
     let program_arg = args.first().map(String::as_str).unwrap_or("rustchat");
-    app.run_with_args(&[program_arg])
+    platform::run(opts, program_arg)
 }
