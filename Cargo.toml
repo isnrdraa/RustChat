@@ -5,13 +5,20 @@ edition = "2021"
 description = "Lightweight pure-Rust WhatsApp Web desktop client for Linux with multi-profile support"
 
 [dependencies]
+async-channel = "2"
 dirs = "6"
 gdk = "0.19"
 gio = "0.22"
 glib = "0.22"
 gtk = { version = "0.19", features = ["v3_24"] }
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 notify-rust = "4"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 url = "2"
 webkit2gtk = { version = "3.1", features = ["v2_38"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1

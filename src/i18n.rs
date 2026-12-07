@@ -260,6 +260,37 @@ impl Language {
         }
     }
 
+    pub fn tray_show(self) -> &'static str {
+        match self {
+            Self::En => "Show RustChat",
+            Self::Id => "Tampilkan RustChat",
+        }
+    }
+
+    pub fn tray_hide(self) -> &'static str {
+        match self {
+            Self::En => "Hide RustChat",
+            Self::Id => "Sembunyikan RustChat",
+        }
+    }
+
+    pub fn tray_quit(self) -> &'static str {
+        match self {
+            Self::En => "Quit",
+            Self::Id => "Keluar",
+        }
+    }
+
+    pub fn tray_tooltip(self, unread: u32) -> String {
+        if unread == 0 {
+            return "RustChat".to_string();
+        }
+        match self {
+            Self::En => format!("RustChat ({unread} unread)"),
+            Self::Id => format!("RustChat ({unread} belum dibaca)"),
+        }
+    }
+
     pub fn download_saved(self, path: &Path) -> String {
         match self {
             Self::En => format!("Saved: {}", path.display()),
@@ -292,6 +323,7 @@ USAGE:
 OPTIONS:
     --profile <NAME|ID>   Launch directly into the specified profile
     --lang <en|id>        Set UI language (English or Bahasa Indonesia)
+    --no-tray             Disable system tray icon and close-to-tray behavior
     --disable-dmabuf      Disable WebKitGTK DMABUF renderer (for GPU/Wayland issues)
     --devtools            Enable WebKit Inspector / DevTools
     -h, --help            Show this help message
@@ -314,6 +346,7 @@ PENGGUNAAN:
 OPSI:
     --profile <NAMA|ID>   Buka langsung profil tertentu saat startup
     --lang <en|id>        Atur bahasa antarmuka (English atau Bahasa Indonesia)
+    --no-tray             Nonaktifkan ikon system tray dan close-to-tray
     --disable-dmabuf      Nonaktifkan DMABUF renderer WebKitGTK (untuk masalah GPU/Wayland)
     --devtools            Aktifkan WebKit Inspector / DevTools
     -h, --help            Tampilkan pesan bantuan ini
@@ -406,5 +439,11 @@ mod tests {
             en.download_saved(Path::new("/tmp/a.png")),
             id.download_saved(Path::new("/tmp/a.png"))
         );
+        assert_ne!(en.tray_show(), id.tray_show());
+        assert_ne!(en.tray_hide(), id.tray_hide());
+        assert_ne!(en.tray_quit(), id.tray_quit());
+        assert_eq!(en.tray_tooltip(0), "RustChat");
+        assert_eq!(id.tray_tooltip(0), "RustChat");
+        assert_ne!(en.tray_tooltip(3), id.tray_tooltip(3));
     }
 }

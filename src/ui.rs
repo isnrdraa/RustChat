@@ -1,13 +1,17 @@
 use crate::config::{AppConfig, ThemeMode};
 use crate::i18n::Language;
+use crate::tray::{TrayCommand, TrayHandle};
 use crate::webview::{apply_webview_theme, create_profile_webview, open_directory};
 use gdk::prelude::*;
 use gtk::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io::Cursor;
 use std::path::PathBuf;
 use std::rc::Rc;
 use webkit2gtk::{WebView, WebViewExt};
+
+const APP_ICON_SVG: &[u8] = include_bytes!("../assets/icons/rustchat.svg");
 
 #[derive(Clone)]
 struct TranslatableWidgets {
@@ -39,6 +43,7 @@ struct UiState {
     info_generation: u64,
     last_download_dir: Rc<RefCell<Option<PathBuf>>>,
     widgets: TranslatableWidgets,
+    tray: Option<TrayHandle>,
     updating_buttons: bool,
     enable_devtools: bool,
 }
@@ -49,6 +54,7 @@ pub fn build_ui(
     initial_profile: Option<String>,
     initial_language: Option<Language>,
     enable_devtools: bool,
+    enable_tray: bool,
 ) -> gtk::ApplicationWindow {
     let mut cfg = AppConfig::load();
     if let Some(lang) = initial_language {
@@ -70,6 +76,7 @@ pub fn build_ui(
         .default_width(cfg.window_width)
         .default_height(cfg.window_height)
         .build();
+    set_window_icon(&window);
 
     let header = gtk::HeaderBar::new();
     header.set_show_close_button(true);
@@ -175,6 +182,18 @@ pub fn build_ui(
         );
     }
 
+    let (tray_handle, tray_rx) = if enable_tray {
+        match TrayHandle::spawn(startup_lang) {
+            Ok((handle, rx)) => (Some(handle), Some(rx)),
+            Err(err) => {
+                eprintln!("{err}");
+                (None, None)
+            }
+        }
+    } else {
+        (None, None)
+    };
+
     let state = Rc::new(RefCell::new(UiState {
         window: window.clone(),
         config: Rc::new(RefCell::new(cfg)),
@@ -189,6 +208,7 @@ pub fn build_ui(
         info_generation: 0,
         last_download_dir: Rc::new(RefCell::new(None)),
         widgets,
+        tray: tray_handle,
         updating_buttons: false,
         enable_devtools,
     }));
@@ -322,21 +342,46 @@ pub fn build_ui(
         });
     }
 
+    if let Some(rx) = tray_rx {
+        let state = Rc::clone(&state);
+        let app_clone = app.clone();
+        glib::MainContext::default().spawn_local(async move {
+            while let Ok(cmd) = rx.recv().await {
+                handle_tray_command(&state, &app_clone, cmd);
+            }
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        window.connect_show(move |_| {
+            if let Some(tray) = state.borrow().tray.clone() {
+                tray.set_window_visible(true);
+            }
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        window.connect_hide(move |_| {
+            if let Some(tray) = state.borrow().tray.clone() {
+                tray.set_window_visible(false);
+            }
+        });
+    }
+
     {
         let state = Rc::clone(&state);
         window.connect_delete_event(move |win, _| {
-            let (width, height) = win.size();
-            let (lang, save_res) = {
-                let st = state.borrow();
-                let mut cfg = st.config.borrow_mut();
-                cfg.window_width = width;
-                cfg.window_height = height;
-                (cfg.resolved_language(), cfg.save())
-            };
-            if let Err(err) = save_res {
-                eprintln!("{}", err.localized(lang));
+            save_window_size(&state);
+            let tray = state.borrow().tray.clone();
+            if let Some(tray) = tray {
+                win.hide();
+                tray.set_window_visible(false);
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
             }
-            glib::Propagation::Proceed
         });
     }
 
@@ -344,11 +389,20 @@ pub fn build_ui(
 }
 
 fn apply_language(state: &Rc<RefCell<UiState>>) {
-    let (lang, theme, widgets) = {
+    let (lang, theme, widgets, tray) = {
         let st = state.borrow();
         let cfg = st.config.borrow();
-        (cfg.resolved_language(), cfg.theme, st.widgets.clone())
+        (
+            cfg.resolved_language(),
+            cfg.theme,
+            st.widgets.clone(),
+            st.tray.clone(),
+        )
     };
+
+    if let Some(tray) = tray {
+        tray.set_language(lang);
+    }
 
     widgets
         .add_btn
@@ -788,6 +842,87 @@ fn refresh_profile_labels_and_title(state: &Rc<RefCell<UiState>>) {
         _ => format!("RustChat — {active_name}"),
     };
     st.window.set_title(&title);
+
+    let total_unread: u32 = st.unread_counts.values().copied().sum();
+    let tray = st.tray.clone();
+    drop(cfg);
+    drop(st);
+    if let Some(tray) = tray {
+        tray.set_total_unread(total_unread);
+    }
+}
+
+fn set_window_icon(window: &gtk::ApplicationWindow) {
+    if let Ok(pixbuf) = gtk::gdk_pixbuf::Pixbuf::from_read(Cursor::new(APP_ICON_SVG)) {
+        window.set_icon(Some(&pixbuf));
+    } else {
+        window.set_icon_name(Some("rustchat"));
+    }
+}
+
+fn save_window_size(state: &Rc<RefCell<UiState>>) {
+    let (lang, save_res) = {
+        let st = state.borrow();
+        let (width, height) = st.window.size();
+        let mut cfg = st.config.borrow_mut();
+        cfg.window_width = width;
+        cfg.window_height = height;
+        (cfg.resolved_language(), cfg.save())
+    };
+    if let Err(err) = save_res {
+        eprintln!("{}", err.localized(lang));
+    }
+}
+
+fn quit_application(state: &Rc<RefCell<UiState>>, app: &gtk::Application) {
+    save_window_size(state);
+    let tray = state.borrow().tray.clone();
+    if let Some(tray) = tray {
+        tray.shutdown();
+    }
+    app.quit();
+}
+
+fn handle_tray_command(
+    state: &Rc<RefCell<UiState>>,
+    app: &gtk::Application,
+    cmd: TrayCommand,
+) {
+    let (win, tray) = {
+        let st = state.borrow();
+        (st.window.clone(), st.tray.clone())
+    };
+
+    match cmd {
+        TrayCommand::ToggleWindow => {
+            if win.is_visible() {
+                win.hide();
+                if let Some(tray) = tray {
+                    tray.set_window_visible(false);
+                }
+            } else {
+                win.show();
+                win.present();
+                if let Some(tray) = tray {
+                    tray.set_window_visible(true);
+                }
+            }
+        }
+        TrayCommand::ShowWindow => {
+            win.show();
+            win.present();
+            if let Some(tray) = tray {
+                tray.set_window_visible(true);
+            }
+        }
+        TrayCommand::HideWindow => {
+            win.hide();
+            if let Some(tray) = tray {
+                tray.set_window_visible(false);
+            }
+        }
+        TrayCommand::Quit => quit_application(state, app),
+    }
 }
 
 fn show_info_banner(state: &Rc<RefCell<UiState>>, message: &str, dir: Option<PathBuf>) {
@@ -908,7 +1043,7 @@ fn handle_key_press(
                 return glib::Propagation::Stop;
             }
             'q' | 'Q' => {
-                app.quit();
+                quit_application(state, app);
                 return glib::Propagation::Stop;
             }
             _ => {}

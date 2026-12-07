@@ -1,5 +1,6 @@
 mod config;
 mod i18n;
+mod tray;
 mod ui;
 mod webview;
 
@@ -16,6 +17,7 @@ struct CliOptions {
     initial_language: Option<Language>,
     enable_devtools: bool,
     disable_dmabuf: bool,
+    enable_tray: bool,
 }
 
 fn default_cli_language() -> Language {
@@ -28,6 +30,7 @@ fn parse_cli(args: &[String]) -> CliOptions {
         initial_language: None,
         enable_devtools: false,
         disable_dmabuf: false,
+        enable_tray: true,
     };
     let mut help_requested = false;
 
@@ -42,6 +45,7 @@ fn parse_cli(args: &[String]) -> CliOptions {
             }
             "--devtools" => opts.enable_devtools = true,
             "--disable-dmabuf" => opts.disable_dmabuf = true,
+            "--no-tray" => opts.enable_tray = false,
             "--profile" => {
                 i += 1;
                 if i >= args.len() {
@@ -129,13 +133,21 @@ fn main() -> glib::ExitCode {
     let initial_profile = opts.initial_profile;
     let initial_language = opts.initial_language;
     let enable_devtools = opts.enable_devtools;
+    let enable_tray = opts.enable_tray;
 
     app.connect_activate(move |app| {
-        if let Some(win) = app.active_window() {
+        if let Some(win) = app.windows().into_iter().next() {
+            win.show();
             win.present();
             return;
         }
-        let win = ui::build_ui(app, initial_profile.clone(), initial_language, enable_devtools);
+        let win = ui::build_ui(
+            app,
+            initial_profile.clone(),
+            initial_language,
+            enable_devtools,
+            enable_tray,
+        );
         win.show_all();
     });
 
