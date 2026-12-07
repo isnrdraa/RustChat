@@ -17,7 +17,7 @@ use webkit2gtk::{
     NotificationExt, NotificationPermissionRequest, PermissionRequestExt, PolicyDecisionExt,
     PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt,
     URIRequestExt, UserMediaPermissionRequest, WebContext, WebContextExt, WebView, WebViewExt,
-    WebsiteDataManager, WebsiteDataManagerExt,
+    WebsiteDataManager, WebsiteDataManagerExt, WebsiteDataManagerExtManual, WebsiteDataTypes,
 };
 
 /// Opens an external HTTP(S)/URI link in the user's default Linux desktop browser.
@@ -305,4 +305,34 @@ pub fn apply_webview_theme(webview: &WebView, theme: ThemeMode, allow_reload_fal
 pub fn apply_webview_privacy_blur(webview: &WebView, enabled: bool) {
     let script = privacy_blur_script(enabled);
     webview.run_javascript(&script, gio::Cancellable::NONE, |_| {});
+}
+
+/// Clears cached WebKit HTTP/disk/DOM files for a profile without deleting login cookies
+/// or IndexedDB, then reloads the WebView on the GTK main thread.
+pub fn clear_webview_cache(webview: &WebView, profile_id: String, on_done: Box<dyn FnOnce()>) {
+    AppConfig::clear_profile_cache_files(&profile_id);
+
+    if let Some(dm) = webview.website_data_manager() {
+        let (tx, rx) = async_channel::bounded::<()>(1);
+        let types = WebsiteDataTypes::MEMORY_CACHE
+            | WebsiteDataTypes::DISK_CACHE
+            | WebsiteDataTypes::OFFLINE_APPLICATION_CACHE
+            | WebsiteDataTypes::DOM_CACHE;
+        dm.clear(types, glib::TimeSpan::from_seconds(0), gio::Cancellable::NONE, move |res| {
+            if let Err(err) = res {
+                eprintln!("Failed to clear WebKit website data cache: {err}");
+            }
+            let _ = tx.send_blocking(());
+        });
+
+        let wv = webview.clone();
+        glib::MainContext::default().spawn_local(async move {
+            let _ = rx.recv().await;
+            wv.reload();
+            on_done();
+        });
+    } else {
+        webview.reload();
+        on_done();
+    }
 }

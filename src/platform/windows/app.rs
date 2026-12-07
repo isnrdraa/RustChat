@@ -34,6 +34,10 @@ const SINGLE_INSTANCE_MUTEX: &str = "Local\\id.rustchat.App";
 
 const MENU_RENAME: &str = "menu.rename";
 const MENU_REMOVE: &str = "menu.remove";
+const MENU_MOVE_LEFT: &str = "menu.move_left";
+const MENU_MOVE_RIGHT: &str = "menu.move_right";
+const MENU_CLEAR_CACHE: &str = "menu.clear_cache";
+const MENU_CHANGE_DOWNLOADS: &str = "menu.change_downloads";
 const MENU_ZOOM_IN: &str = "menu.zoom_in";
 const MENU_ZOOM_OUT: &str = "menu.zoom_out";
 const MENU_ZOOM_RESET: &str = "menu.zoom_reset";
@@ -797,6 +801,10 @@ fn handle_menu_action(state: &mut AppState, id: &str) {
                 }),
             );
         }
+        MENU_MOVE_LEFT => move_active_profile(state, -1),
+        MENU_MOVE_RIGHT => move_active_profile(state, 1),
+        MENU_CLEAR_CACHE => clear_active_profile_cache(state),
+        MENU_CHANGE_DOWNLOADS => choose_downloads_folder(state),
         MENU_ZOOM_IN => adjust_zoom(state, 0.1),
         MENU_ZOOM_OUT => adjust_zoom(state, -0.1),
         MENU_ZOOM_RESET => reset_zoom(state),
@@ -819,26 +827,120 @@ fn handle_menu_action(state: &mut AppState, id: &str) {
     }
 }
 
+fn move_active_profile(state: &mut AppState, delta: isize) {
+    let (lang, res) = {
+        let mut cfg = state.config.borrow_mut();
+        let active_id = cfg.active_profile_id.clone();
+        let lang = cfg.resolved_language();
+        (lang, cfg.move_profile(&active_id, delta))
+    };
+    match res {
+        Ok(true) => push_topbar_state(state, None, false),
+        Ok(false) => {}
+        Err(err) => show_error_modal(state, &err.localized(lang)),
+    }
+}
+
+fn clear_active_profile_cache(state: &mut AppState) {
+    let (active_id, profile_name, lang) = {
+        let cfg = state.config.borrow();
+        let id = cfg.active_profile_id.clone();
+        let name = cfg
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| id.clone());
+        (id, name, cfg.resolved_language())
+    };
+
+    AppConfig::clear_profile_cache_files(&active_id);
+    reload_active(state);
+    let msg = lang.banner_cache_cleared(&profile_name);
+    push_topbar_state(state, Some(&msg), false);
+}
+
+fn choose_downloads_folder(state: &mut AppState) {
+    let (lang, current_base) = {
+        let cfg = state.config.borrow();
+        (cfg.resolved_language(), cfg.resolved_download_base_dir())
+    };
+
+    let mut dialog = rfd::FileDialog::new()
+        .set_title(lang.dialog_select_downloads_title())
+        .set_parent(&state.window);
+    if current_base.exists() {
+        dialog = dialog.set_directory(&current_base);
+    }
+
+    let Some(picked) = dialog.pick_folder() else {
+        return;
+    };
+
+    let res = state
+        .config
+        .borrow_mut()
+        .set_download_base_dir(Some(picked.clone()));
+    match res {
+        Ok(()) => {
+            state.last_download_dir = Some(picked.clone());
+            let msg = lang.banner_downloads_updated(&picked);
+            push_topbar_state(state, Some(&msg), true);
+        }
+        Err(err) => show_error_modal(state, &err.localized(lang)),
+    }
+}
+
 fn show_popup_menu(state: &AppState) {
     let lang = state.config.borrow().resolved_language();
     let rename = MenuItem::with_id(MenuId::new(MENU_RENAME), lang.menu_rename_profile(), true, None);
     let remove = MenuItem::with_id(MenuId::new(MENU_REMOVE), lang.menu_remove_profile(), true, None);
+    let move_left = MenuItem::with_id(
+        MenuId::new(MENU_MOVE_LEFT),
+        lang.menu_move_profile_left(),
+        true,
+        None,
+    );
+    let move_right = MenuItem::with_id(
+        MenuId::new(MENU_MOVE_RIGHT),
+        lang.menu_move_profile_right(),
+        true,
+        None,
+    );
+    let clear_cache = MenuItem::with_id(
+        MenuId::new(MENU_CLEAR_CACHE),
+        lang.menu_clear_cache(),
+        true,
+        None,
+    );
     let sep1 = PredefinedMenuItem::separator();
+    let change_downloads = MenuItem::with_id(
+        MenuId::new(MENU_CHANGE_DOWNLOADS),
+        lang.menu_change_downloads(),
+        true,
+        None,
+    );
+    let sep2 = PredefinedMenuItem::separator();
     let zoom_in = MenuItem::with_id(MenuId::new(MENU_ZOOM_IN), lang.menu_zoom_in(), true, None);
     let zoom_out = MenuItem::with_id(MenuId::new(MENU_ZOOM_OUT), lang.menu_zoom_out(), true, None);
     let zoom_reset =
         MenuItem::with_id(MenuId::new(MENU_ZOOM_RESET), lang.menu_zoom_reset(), true, None);
-    let sep2 = PredefinedMenuItem::separator();
+    let sep3 = PredefinedMenuItem::separator();
     let lang_item = MenuItem::with_id(MenuId::new(MENU_LANG), lang.menu_toggle_language(), true, None);
 
     if let Ok(menu) = Menu::with_items(&[
         &rename,
         &remove,
+        &move_left,
+        &move_right,
+        &clear_cache,
         &sep1,
+        &change_downloads,
+        &sep2,
         &zoom_in,
         &zoom_out,
         &zoom_reset,
-        &sep2,
+        &sep3,
         &lang_item,
     ]) {
         let hwnd = state.window.hwnd();

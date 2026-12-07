@@ -114,6 +114,34 @@ impl Language {
         }
     }
 
+    pub fn menu_move_profile_left(self) -> &'static str {
+        match self {
+            Self::En => "Move Profile Left",
+            Self::Id => "Geser Profil ke Kiri",
+        }
+    }
+
+    pub fn menu_move_profile_right(self) -> &'static str {
+        match self {
+            Self::En => "Move Profile Right",
+            Self::Id => "Geser Profil ke Kanan",
+        }
+    }
+
+    pub fn menu_clear_cache(self) -> &'static str {
+        match self {
+            Self::En => "Clear Profile Cache",
+            Self::Id => "Bersihkan Cache Profil",
+        }
+    }
+
+    pub fn menu_change_downloads(self) -> &'static str {
+        match self {
+            Self::En => "Change Downloads Folder...",
+            Self::Id => "Ubah Folder Download...",
+        }
+    }
+
     pub fn menu_zoom_in(self) -> &'static str {
         match self {
             Self::En => "Zoom In (Ctrl++)",
@@ -153,6 +181,41 @@ impl Language {
         match self {
             Self::En => "Language switched to English.",
             Self::Id => "Bahasa diubah ke Bahasa Indonesia.",
+        }
+    }
+
+    pub fn banner_downloads_updated(self, dir: &Path) -> String {
+        match self {
+            Self::En => format!("Downloads folder: {}/<ProfileName>", dir.display()),
+            Self::Id => format!("Folder download: {}/<NamaProfil>", dir.display()),
+        }
+    }
+
+    pub fn banner_cache_cleared(self, profile_name: &str) -> String {
+        match self {
+            Self::En => format!("Cache cleared for '{profile_name}'."),
+            Self::Id => format!("Cache profil '{profile_name}' dibersihkan."),
+        }
+    }
+
+    pub fn dialog_select_downloads_title(self) -> &'static str {
+        match self {
+            Self::En => "Select Downloads Base Folder",
+            Self::Id => "Pilih Folder Dasar Download",
+        }
+    }
+
+    pub fn dialog_select_downloads_confirm(self) -> &'static str {
+        match self {
+            Self::En => "Select",
+            Self::Id => "Pilih",
+        }
+    }
+
+    pub fn dialog_reset_default(self) -> &'static str {
+        match self {
+            Self::En => "Reset to Default",
+            Self::Id => "Kembalikan Default",
         }
     }
 
@@ -480,6 +543,27 @@ mod tests {
         assert_ne!(
             en.tooltip_disable_privacy_blur(),
             id.tooltip_disable_privacy_blur()
+        );
+        assert_ne!(en.menu_move_profile_left(), id.menu_move_profile_left());
+        assert_ne!(en.menu_move_profile_right(), id.menu_move_profile_right());
+        assert_ne!(en.menu_clear_cache(), id.menu_clear_cache());
+        assert_ne!(en.menu_change_downloads(), id.menu_change_downloads());
+        assert_ne!(
+            en.dialog_select_downloads_title(),
+            id.dialog_select_downloads_title()
+        );
+        assert_ne!(
+            en.dialog_select_downloads_confirm(),
+            id.dialog_select_downloads_confirm()
+        );
+        assert_ne!(en.dialog_reset_default(), id.dialog_reset_default());
+        assert_ne!(
+            en.banner_downloads_updated(Path::new("/tmp/dl")),
+            id.banner_downloads_updated(Path::new("/tmp/dl"))
+        );
+        assert_ne!(
+            en.banner_cache_cleared("Work"),
+            id.banner_cache_cleared("Work")
         );
     }
 }

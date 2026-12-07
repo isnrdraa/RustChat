@@ -2,7 +2,8 @@ use crate::config::{AppConfig, ThemeMode};
 use crate::i18n::Language;
 use super::tray::{TrayCommand, TrayHandle};
 use super::webview::{
-    apply_webview_privacy_blur, apply_webview_theme, create_profile_webview, open_directory,
+    apply_webview_privacy_blur, apply_webview_theme, clear_webview_cache, create_profile_webview,
+    open_directory,
 };
 use gdk::prelude::*;
 use gtk::prelude::*;
@@ -25,6 +26,10 @@ struct TranslatableWidgets {
     menu_btn: gtk::MenuButton,
     rename_item: gtk::ModelButton,
     remove_item: gtk::ModelButton,
+    move_left_item: gtk::ModelButton,
+    move_right_item: gtk::ModelButton,
+    clear_cache_item: gtk::ModelButton,
+    change_downloads_item: gtk::ModelButton,
     zoom_in_item: gtk::ModelButton,
     zoom_out_item: gtk::ModelButton,
     zoom_reset_item: gtk::ModelButton,
@@ -115,20 +120,30 @@ pub fn build_ui(
 
     let rename_item = gtk::ModelButton::new();
     let remove_item = gtk::ModelButton::new();
+    let move_left_item = gtk::ModelButton::new();
+    let move_right_item = gtk::ModelButton::new();
+    let clear_cache_item = gtk::ModelButton::new();
     let sep1 = gtk::Separator::new(gtk::Orientation::Horizontal);
+    let change_downloads_item = gtk::ModelButton::new();
+    let sep2 = gtk::Separator::new(gtk::Orientation::Horizontal);
     let zoom_in_item = gtk::ModelButton::new();
     let zoom_out_item = gtk::ModelButton::new();
     let zoom_reset_item = gtk::ModelButton::new();
-    let sep2 = gtk::Separator::new(gtk::Orientation::Horizontal);
+    let sep3 = gtk::Separator::new(gtk::Orientation::Horizontal);
     let lang_item = gtk::ModelButton::new();
 
     popover_box.pack_start(&rename_item, false, false, 0);
     popover_box.pack_start(&remove_item, false, false, 0);
+    popover_box.pack_start(&move_left_item, false, false, 0);
+    popover_box.pack_start(&move_right_item, false, false, 0);
+    popover_box.pack_start(&clear_cache_item, false, false, 0);
     popover_box.pack_start(&sep1, false, false, 4);
+    popover_box.pack_start(&change_downloads_item, false, false, 0);
+    popover_box.pack_start(&sep2, false, false, 4);
     popover_box.pack_start(&zoom_in_item, false, false, 0);
     popover_box.pack_start(&zoom_out_item, false, false, 0);
     popover_box.pack_start(&zoom_reset_item, false, false, 0);
-    popover_box.pack_start(&sep2, false, false, 4);
+    popover_box.pack_start(&sep3, false, false, 4);
     popover_box.pack_start(&lang_item, false, false, 0);
     popover_box.show_all();
     popover.add(&popover_box);
@@ -174,6 +189,10 @@ pub fn build_ui(
         menu_btn: menu_btn.clone(),
         rename_item: rename_item.clone(),
         remove_item: remove_item.clone(),
+        move_left_item: move_left_item.clone(),
+        move_right_item: move_right_item.clone(),
+        clear_cache_item: clear_cache_item.clone(),
+        change_downloads_item: change_downloads_item.clone(),
         zoom_in_item: zoom_in_item.clone(),
         zoom_out_item: zoom_out_item.clone(),
         zoom_reset_item: zoom_reset_item.clone(),
@@ -296,6 +315,42 @@ pub fn build_ui(
         remove_item.connect_clicked(move |_| {
             popover.popdown();
             show_remove_profile_dialog(&state);
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        let popover = popover.clone();
+        move_left_item.connect_clicked(move |_| {
+            popover.popdown();
+            move_active_profile(&state, -1);
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        let popover = popover.clone();
+        move_right_item.connect_clicked(move |_| {
+            popover.popdown();
+            move_active_profile(&state, 1);
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        let popover = popover.clone();
+        clear_cache_item.connect_clicked(move |_| {
+            popover.popdown();
+            clear_active_profile_cache(&state);
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        let popover = popover.clone();
+        change_downloads_item.connect_clicked(move |_| {
+            popover.popdown();
+            show_change_downloads_dialog(&state);
         });
     }
 
@@ -466,6 +521,16 @@ fn apply_language(state: &Rc<RefCell<UiState>>) {
 
     widgets.rename_item.set_label(lang.menu_rename_profile());
     widgets.remove_item.set_label(lang.menu_remove_profile());
+    widgets
+        .move_left_item
+        .set_label(lang.menu_move_profile_left());
+    widgets
+        .move_right_item
+        .set_label(lang.menu_move_profile_right());
+    widgets.clear_cache_item.set_label(lang.menu_clear_cache());
+    widgets
+        .change_downloads_item
+        .set_label(lang.menu_change_downloads());
     widgets.zoom_in_item.set_label(lang.menu_zoom_in());
     widgets.zoom_out_item.set_label(lang.menu_zoom_out());
     widgets.zoom_reset_item.set_label(lang.menu_zoom_reset());
@@ -1349,6 +1414,107 @@ fn show_error_dialog(parent: &gtk::ApplicationWindow, message: &str) {
     );
     dialog.run();
     dialog.close();
+}
+
+fn move_active_profile(state: &Rc<RefCell<UiState>>, delta: isize) {
+    let (parent, lang, result) = {
+        let st = state.borrow();
+        let mut cfg = st.config.borrow_mut();
+        let active_id = cfg.active_profile_id.clone();
+        let lang = cfg.resolved_language();
+        let res = cfg.move_profile(&active_id, delta);
+        (st.window.clone(), lang, res)
+    };
+
+    match result {
+        Ok(true) => rebuild_profile_bar(state),
+        Ok(false) => {}
+        Err(err) => show_error_dialog(&parent, &err.localized(lang)),
+    }
+}
+
+fn clear_active_profile_cache(state: &Rc<RefCell<UiState>>) {
+    let (active_id, profile_name, lang, maybe_wv) = {
+        let st = state.borrow();
+        let cfg = st.config.borrow();
+        let id = cfg.active_profile_id.clone();
+        let name = cfg
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| id.clone());
+        let wv = st.loaded_webviews.get(&id).cloned();
+        (id, name, cfg.resolved_language(), wv)
+    };
+
+    let msg = lang.banner_cache_cleared(&profile_name);
+    if let Some(wv) = maybe_wv {
+        let state_done = Rc::clone(state);
+        clear_webview_cache(
+            &wv,
+            active_id,
+            Box::new(move || {
+                show_info_banner(&state_done, &msg, None);
+            }),
+        );
+    } else {
+        AppConfig::clear_profile_cache_files(&active_id);
+        show_info_banner(state, &msg, None);
+    }
+}
+
+fn show_change_downloads_dialog(state: &Rc<RefCell<UiState>>) {
+    let (parent, lang, current_base) = {
+        let st = state.borrow();
+        let cfg = st.config.borrow();
+        (
+            st.window.clone(),
+            cfg.resolved_language(),
+            cfg.resolved_download_base_dir(),
+        )
+    };
+
+    let dialog = gtk::FileChooserDialog::new(
+        Some(lang.dialog_select_downloads_title()),
+        Some(&parent),
+        gtk::FileChooserAction::SelectFolder,
+    );
+    dialog.add_button(lang.dialog_cancel(), gtk::ResponseType::Cancel);
+    dialog.add_button(lang.dialog_reset_default(), gtk::ResponseType::Other(1));
+    dialog.add_button(
+        lang.dialog_select_downloads_confirm(),
+        gtk::ResponseType::Accept,
+    );
+    dialog.set_default_response(gtk::ResponseType::Accept);
+    let _ = dialog.set_current_folder(&current_base);
+
+    let response = dialog.run();
+    let selected = dialog.filename();
+    dialog.close();
+
+    let new_override = match response {
+        gtk::ResponseType::Accept => match selected {
+            Some(path) => Some(path),
+            None => return,
+        },
+        gtk::ResponseType::Other(1) => None,
+        _ => return,
+    };
+
+    let save_res = state
+        .borrow()
+        .config
+        .borrow_mut()
+        .set_download_base_dir(new_override);
+    match save_res {
+        Ok(()) => {
+            let resolved = state.borrow().config.borrow().resolved_download_base_dir();
+            let msg = lang.banner_downloads_updated(&resolved);
+            show_info_banner(state, &msg, Some(resolved));
+        }
+        Err(err) => show_error_dialog(&parent, &err.localized(lang)),
+    }
 }
 
 #[cfg(test)]

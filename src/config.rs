@@ -262,13 +262,23 @@ impl AppConfig {
         fs::write(&path, content).map_err(|e| ConfigError::SaveFailed(e.to_string()))
     }
 
+    /// Returns the base downloads directory (custom override or `~/Downloads/RustChat`).
+    pub fn resolved_download_base_dir(&self) -> PathBuf {
+        self.download_base_dir
+            .clone()
+            .unwrap_or_else(default_download_base_dir)
+    }
+
+    /// Updates the custom base downloads directory (`None` resets to default) and persists config.
+    pub fn set_download_base_dir(&mut self, dir: Option<PathBuf>) -> Result<(), ConfigError> {
+        self.download_base_dir = dir;
+        self.save()
+    }
+
     /// Returns the resolved download directory for the given profile:
     /// `~/Downloads/RustChat/<ProfileName>/` (or custom `download_base_dir`).
     pub fn profile_download_dir(&self, profile_id: &str) -> PathBuf {
-        let base = self
-            .download_base_dir
-            .clone()
-            .unwrap_or_else(default_download_base_dir);
+        let base = self.resolved_download_base_dir();
         let folder_name = self
             .profiles
             .iter()
@@ -366,6 +376,45 @@ impl AppConfig {
         Ok(removed)
     }
 
+    /// Moves a profile left (`delta = -1`) or right (`delta = 1`) in the tab list and persists.
+    /// Returns `Ok(true)` if the position changed, or `Ok(false)` if already at the edge.
+    pub fn move_profile(&mut self, id: &str, delta: isize) -> Result<bool, ConfigError> {
+        if !reorder_profiles_in_memory(&mut self.profiles, id, delta)? {
+            return Ok(false);
+        }
+        self.save()?;
+        Ok(true)
+    }
+
+    /// Clears cached HTTP/media files for a profile while keeping login cookies and IndexedDB intact.
+    pub fn clear_profile_cache_files(profile_id: &str) {
+        let cache_dir = profile_cache_dir(profile_id);
+        if cache_dir.exists() {
+            if let Err(err) = fs::remove_dir_all(&cache_dir) {
+                eprintln!(
+                    "Failed to clear cache directory {}: {err}",
+                    cache_dir.display()
+                );
+            }
+        }
+        let _ = fs::create_dir_all(&cache_dir);
+
+        let webview2_default = profile_data_dir(profile_id)
+            .join("EBWebView")
+            .join("Default");
+        for sub in ["Cache", "Code Cache", "GPUCache"] {
+            let sub_dir = webview2_default.join(sub);
+            if sub_dir.exists() {
+                if let Err(err) = fs::remove_dir_all(&sub_dir) {
+                    eprintln!(
+                        "Failed to clear WebView2 cache directory {}: {err}",
+                        sub_dir.display()
+                    );
+                }
+            }
+        }
+    }
+
     /// Removes WebKit data and cache directories for a deleted profile.
     /// Downloaded files in `~/Downloads/RustChat/<name>/` are intentionally preserved.
     pub fn delete_profile_storage(profile_id: &str) {
@@ -395,6 +444,24 @@ impl AppConfig {
             self.active_profile_id = self.profiles[0].id.clone();
         }
     }
+}
+
+/// Reorders `profiles` in memory by shifting `id` by `delta` (`-1` or `1`).
+pub fn reorder_profiles_in_memory(
+    profiles: &mut [Profile],
+    id: &str,
+    delta: isize,
+) -> Result<bool, ConfigError> {
+    let pos = profiles
+        .iter()
+        .position(|p| p.id == id)
+        .ok_or(ConfigError::ProfileNotFound)?;
+    let target = (pos as isize).checked_add(delta).unwrap_or(-1);
+    if target < 0 || (target as usize) >= profiles.len() || (target as usize) == pos {
+        return Ok(false);
+    }
+    profiles.swap(pos, target as usize);
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -576,5 +643,54 @@ name = "Default"
         assert_ne!(err.localized(Language::En), err.localized(Language::Id));
         assert!(err.localized(Language::En).contains("Work"));
         assert!(err.localized(Language::Id).contains("Work"));
+    }
+
+    #[test]
+    fn test_move_profile_reordering_and_bounds() {
+        let mut profiles = vec![
+            Profile {
+                id: "a".to_string(),
+                name: "A".to_string(),
+            },
+            Profile {
+                id: "b".to_string(),
+                name: "B".to_string(),
+            },
+            Profile {
+                id: "c".to_string(),
+                name: "C".to_string(),
+            },
+        ];
+
+        assert_eq!(reorder_profiles_in_memory(&mut profiles, "a", -1), Ok(false));
+        assert_eq!(reorder_profiles_in_memory(&mut profiles, "c", 1), Ok(false));
+        assert_eq!(
+            reorder_profiles_in_memory(&mut profiles, "missing", 1),
+            Err(ConfigError::ProfileNotFound)
+        );
+
+        assert_eq!(reorder_profiles_in_memory(&mut profiles, "b", -1), Ok(true));
+        let ids: Vec<&str> = profiles.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["b", "a", "c"]);
+
+        assert_eq!(reorder_profiles_in_memory(&mut profiles, "b", 1), Ok(true));
+        let ids_back: Vec<&str> = profiles.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids_back, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn test_resolved_download_base_dir() {
+        let default_cfg = AppConfig::default();
+        assert_eq!(
+            default_cfg.resolved_download_base_dir(),
+            default_download_base_dir()
+        );
+
+        let custom = PathBuf::from("/tmp/custom-rustchat-dl");
+        let custom_cfg = AppConfig {
+            download_base_dir: Some(custom.clone()),
+            ..Default::default()
+        };
+        assert_eq!(custom_cfg.resolved_download_base_dir(), custom);
     }
 }
