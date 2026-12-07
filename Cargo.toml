@@ -1,0 +1,17 @@
+[package]
+name = "rustchat"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight pure-Rust WhatsApp Web desktop client for Linux with multi-profile support"
+
+[dependencies]
+dirs = "6"
+gdk = "0.19"
+gio = "0.22"
+glib = "0.22"
+gtk = { version = "0.19", features = ["v3_24"] }
+notify-rust = "4"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+url = "2"
+webkit2gtk = { version = "3.1", features = ["v2_38"] }
