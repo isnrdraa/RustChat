@@ -1186,7 +1186,7 @@ dependencies = [
 
 [[package]]
 name = "rustchat"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "async-channel",
  "dirs",

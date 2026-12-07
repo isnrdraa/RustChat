@@ -5,8 +5,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 VERSION="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
+DEB_VERSION="${VERSION//-/\~}"
 ARCH="$(dpkg --print-architecture)"
-PKG_NAME="rustchat_${VERSION}_${ARCH}"
+PKG_NAME="rustchat_${DEB_VERSION}_${ARCH}"
 STAGE_DIR="$ROOT_DIR/target/deb/$PKG_NAME"
 OUT_DEB="$ROOT_DIR/target/${PKG_NAME}.deb"
 
@@ -26,7 +27,7 @@ install -m 0644 "$ROOT_DIR/assets/icons/rustchat.svg" "$STAGE_DIR/usr/share/icon
 
 cat > "$STAGE_DIR/DEBIAN/control" <<EOF
 Package: rustchat
-Version: ${VERSION}
+Version: ${DEB_VERSION}
 Section: net
 Priority: optional
 Architecture: ${ARCH}
