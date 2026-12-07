@@ -2,7 +2,7 @@ use crate::config::{
     profile_cache_dir, profile_data_dir, unique_download_path, AppConfig, ThemeMode,
 };
 use gio::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -96,19 +96,38 @@ pub fn open_directory(path: &Path) {
     }
 }
 
-/// Sends a desktop notification on a background thread so the GTK main loop never blocks.
-pub fn send_desktop_notification(profile_name: &str, title: &str, body: &str) {
+/// Sends a desktop notification on a background thread and notifies `on_click_tx`
+/// with `profile_id` when the user clicks the notification.
+pub fn send_desktop_notification(
+    profile_id: String,
+    profile_name: &str,
+    title: &str,
+    body: &str,
+    open_label: &str,
+    on_click_tx: async_channel::Sender<String>,
+) {
     let summary = format!("[{profile_name}] {title}");
     let body_owned = body.to_string();
+    let open_label_owned = open_label.to_string();
 
     std::thread::spawn(move || {
-        if let Err(err) = notify_rust::Notification::new()
+        match notify_rust::Notification::new()
             .summary(&summary)
             .body(&body_owned)
             .appname("RustChat")
+            .action("default", &open_label_owned)
             .show()
         {
-            eprintln!("Gagal menampilkan notifikasi desktop: {err}");
+            Ok(handle) => {
+                handle.wait_for_action(|action| {
+                    if action == "default" {
+                        let _ = on_click_tx.send_blocking(profile_id);
+                    }
+                });
+            }
+            Err(err) => {
+                eprintln!("Gagal menampilkan notifikasi desktop: {err}");
+            }
         }
     });
 }
@@ -117,7 +136,9 @@ pub fn send_desktop_notification(profile_name: &str, title: &str, body: &str) {
 pub fn create_profile_webview(
     profile_id: String,
     config: Rc<RefCell<AppConfig>>,
+    privacy_blur: Rc<Cell<bool>>,
     enable_devtools: bool,
+    notif_click_tx: async_channel::Sender<String>,
     on_title_change: Box<dyn Fn(Option<u32>)>,
     on_download_status: Box<dyn Fn(String, Option<PathBuf>)>,
 ) -> WebView {
@@ -289,6 +310,7 @@ pub fn create_profile_webview(
     {
         let config = Rc::clone(&config);
         let profile_id = profile_id.clone();
+        let notif_click_tx = notif_click_tx.clone();
         webview.connect_show_notification(move |_, notification| {
             let (profile_name, lang) = {
                 let cfg = config.borrow();
@@ -308,7 +330,14 @@ pub fn create_profile_webview(
                 .body()
                 .map(|s| s.to_string())
                 .unwrap_or_default();
-            send_desktop_notification(&profile_name, &title, &body);
+            send_desktop_notification(
+                profile_id.clone(),
+                &profile_name,
+                &title,
+                &body,
+                lang.notif_open_action(),
+                notif_click_tx.clone(),
+            );
             true
         });
     }
@@ -320,10 +349,14 @@ pub fn create_profile_webview(
 
     {
         let config = Rc::clone(&config);
+        let privacy_blur = Rc::clone(&privacy_blur);
         webview.connect_load_changed(move |wv, event| {
             if matches!(event, LoadEvent::Committed | LoadEvent::Finished) {
                 let theme = config.borrow().theme;
                 apply_webview_theme(wv, theme, false);
+                if privacy_blur.get() {
+                    apply_webview_privacy_blur(wv, true);
+                }
             }
         });
     }
@@ -406,6 +439,40 @@ pub fn apply_webview_theme(webview: &WebView, theme: ThemeMode, allow_reload_fal
     webview.run_javascript(&script, gio::Cancellable::NONE, |_| {});
 }
 
+/// Builds a JS snippet that toggles privacy blur across WhatsApp Web content.
+pub fn privacy_blur_script(enabled: bool) -> String {
+    if enabled {
+        r#"(function() {
+  try {
+    var id = 'rustchat-privacy-blur';
+    if (!document.getElementById(id)) {
+      var style = document.createElement('style');
+      style.id = id;
+      style.textContent = '#app, #side, #main, body > div { filter: blur(12px) !important; transition: filter 120ms ease; }';
+      (document.head || document.documentElement).appendChild(style);
+    }
+  } catch (_) {}
+})();"#
+            .to_string()
+    } else {
+        r#"(function() {
+  try {
+    var existing = document.getElementById('rustchat-privacy-blur');
+    if (existing) {
+      existing.remove();
+    }
+  } catch (_) {}
+})();"#
+            .to_string()
+    }
+}
+
+/// Applies or removes the privacy blur CSS overlay in a loaded WebView.
+pub fn apply_webview_privacy_blur(webview: &WebView, enabled: bool) {
+    let script = privacy_blur_script(enabled);
+    webview.run_javascript(&script, gio::Cancellable::NONE, |_| {});
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -446,5 +513,16 @@ mod tests {
         assert!(light_with_reload.contains("'light'"));
         assert!(light_with_reload.contains("false"));
         assert!(light_with_reload.contains("location.reload"));
+    }
+
+    #[test]
+    fn test_privacy_blur_script() {
+        let on_js = privacy_blur_script(true);
+        assert!(on_js.contains("rustchat-privacy-blur"));
+        assert!(on_js.contains("blur(12px)"));
+
+        let off_js = privacy_blur_script(false);
+        assert!(off_js.contains("rustchat-privacy-blur"));
+        assert!(!off_js.contains("blur(12px)"));
     }
 }

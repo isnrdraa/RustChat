@@ -86,6 +86,20 @@ impl Language {
         }
     }
 
+    pub fn tooltip_enable_privacy_blur(self) -> &'static str {
+        match self {
+            Self::En => "Enable Privacy Blur (Ctrl+Shift+B)",
+            Self::Id => "Aktifkan Mode Privasi Blur (Ctrl+Shift+B)",
+        }
+    }
+
+    pub fn tooltip_disable_privacy_blur(self) -> &'static str {
+        match self {
+            Self::En => "Disable Privacy Blur (Ctrl+Shift+B)",
+            Self::Id => "Nonaktifkan Mode Privasi Blur (Ctrl+Shift+B)",
+        }
+    }
+
     pub fn menu_rename_profile(self) -> &'static str {
         match self {
             Self::En => "Rename Profile...",
@@ -257,6 +271,13 @@ impl Language {
         match self {
             Self::En => "New Message",
             Self::Id => "Pesan Baru",
+        }
+    }
+
+    pub fn notif_open_action(self) -> &'static str {
+        match self {
+            Self::En => "Open",
+            Self::Id => "Buka",
         }
     }
 
@@ -445,5 +466,20 @@ mod tests {
         assert_eq!(en.tray_tooltip(0), "RustChat");
         assert_eq!(id.tray_tooltip(0), "RustChat");
         assert_ne!(en.tray_tooltip(3), id.tray_tooltip(3));
+        assert!(!en.notif_open_action().is_empty());
+        assert!(!id.notif_open_action().is_empty());
+        assert_ne!(en.notif_open_action(), id.notif_open_action());
+        assert!(!en.tooltip_enable_privacy_blur().is_empty());
+        assert!(!id.tooltip_enable_privacy_blur().is_empty());
+        assert_ne!(
+            en.tooltip_enable_privacy_blur(),
+            id.tooltip_enable_privacy_blur()
+        );
+        assert!(!en.tooltip_disable_privacy_blur().is_empty());
+        assert!(!id.tooltip_disable_privacy_blur().is_empty());
+        assert_ne!(
+            en.tooltip_disable_privacy_blur(),
+            id.tooltip_disable_privacy_blur()
+        );
     }
 }

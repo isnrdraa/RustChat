@@ -1,10 +1,12 @@
 use crate::config::{AppConfig, ThemeMode};
 use crate::i18n::Language;
 use crate::tray::{TrayCommand, TrayHandle};
-use crate::webview::{apply_webview_theme, create_profile_webview, open_directory};
+use crate::webview::{
+    apply_webview_privacy_blur, apply_webview_theme, create_profile_webview, open_directory,
+};
 use gdk::prelude::*;
 use gtk::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -17,6 +19,7 @@ const APP_ICON_SVG: &[u8] = include_bytes!("../assets/icons/rustchat.svg");
 struct TranslatableWidgets {
     add_btn: gtk::Button,
     reload_btn: gtk::Button,
+    privacy_btn: gtk::ToggleButton,
     theme_btn: gtk::Button,
     downloads_btn: gtk::Button,
     menu_btn: gtk::MenuButton,
@@ -44,6 +47,8 @@ struct UiState {
     last_download_dir: Rc<RefCell<Option<PathBuf>>>,
     widgets: TranslatableWidgets,
     tray: Option<TrayHandle>,
+    privacy_blur: Rc<Cell<bool>>,
+    notif_click_tx: async_channel::Sender<String>,
     updating_buttons: bool,
     enable_devtools: bool,
 }
@@ -92,6 +97,7 @@ pub fn build_ui(
 
     let reload_btn =
         gtk::Button::from_icon_name(Some("view-refresh-symbolic"), gtk::IconSize::Button);
+    let privacy_btn = gtk::ToggleButton::new();
     let theme_btn = gtk::Button::new();
     let downloads_btn =
         gtk::Button::from_icon_name(Some("folder-download-symbolic"), gtk::IconSize::Button);
@@ -131,6 +137,7 @@ pub fn build_ui(
     header.pack_end(&menu_btn);
     header.pack_end(&downloads_btn);
     header.pack_end(&theme_btn);
+    header.pack_end(&privacy_btn);
     header.pack_end(&reload_btn);
     window.set_titlebar(Some(&header));
 
@@ -161,6 +168,7 @@ pub fn build_ui(
     let widgets = TranslatableWidgets {
         add_btn: add_btn.clone(),
         reload_btn: reload_btn.clone(),
+        privacy_btn: privacy_btn.clone(),
         theme_btn: theme_btn.clone(),
         downloads_btn: downloads_btn.clone(),
         menu_btn: menu_btn.clone(),
@@ -194,6 +202,9 @@ pub fn build_ui(
         (None, None)
     };
 
+    let (notif_click_tx, notif_click_rx) = async_channel::unbounded::<String>();
+    let privacy_blur = Rc::new(Cell::new(false));
+
     let state = Rc::new(RefCell::new(UiState {
         window: window.clone(),
         config: Rc::new(RefCell::new(cfg)),
@@ -209,6 +220,8 @@ pub fn build_ui(
         last_download_dir: Rc::new(RefCell::new(None)),
         widgets,
         tray: tray_handle,
+        privacy_blur,
+        notif_click_tx,
         updating_buttons: false,
         enable_devtools,
     }));
@@ -217,6 +230,16 @@ pub fn build_ui(
     apply_theme(&state, false);
     rebuild_profile_bar(&state);
     select_profile(&state, &active_id);
+
+    {
+        let state = Rc::clone(&state);
+        privacy_btn.connect_toggled(move |btn| {
+            if state.borrow().updating_buttons {
+                return;
+            }
+            set_privacy_blur(&state, btn.is_active());
+        });
+    }
 
     {
         let state = Rc::clone(&state);
@@ -354,6 +377,27 @@ pub fn build_ui(
 
     {
         let state = Rc::clone(&state);
+        glib::MainContext::default().spawn_local(async move {
+            while let Ok(profile_id) = notif_click_rx.recv().await {
+                let (win, tray, profile_exists) = {
+                    let st = state.borrow();
+                    let exists = st.config.borrow().profiles.iter().any(|p| p.id == profile_id);
+                    (st.window.clone(), st.tray.clone(), exists)
+                };
+                win.show();
+                win.present();
+                if let Some(tray) = tray {
+                    tray.set_window_visible(true);
+                }
+                if profile_exists {
+                    select_profile(&state, &profile_id);
+                }
+            }
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
         window.connect_show(move |_| {
             if let Some(tray) = state.borrow().tray.clone() {
                 tray.set_window_visible(true);
@@ -389,12 +433,13 @@ pub fn build_ui(
 }
 
 fn apply_language(state: &Rc<RefCell<UiState>>) {
-    let (lang, theme, widgets, tray) = {
+    let (lang, theme, blur_enabled, widgets, tray) = {
         let st = state.borrow();
         let cfg = st.config.borrow();
         (
             cfg.resolved_language(),
             cfg.theme,
+            st.privacy_blur.get(),
             st.widgets.clone(),
             st.tray.clone(),
         )
@@ -415,6 +460,7 @@ fn apply_language(state: &Rc<RefCell<UiState>>) {
         .set_tooltip_text(Some(lang.tooltip_open_downloads()));
     widgets.menu_btn.set_tooltip_text(Some(lang.tooltip_menu()));
     update_theme_button_ui(&widgets.theme_btn, theme, lang);
+    update_privacy_button_ui(&widgets.privacy_btn, blur_enabled, lang);
 
     widgets.rename_item.set_label(lang.menu_rename_profile());
     widgets.remove_item.set_label(lang.menu_remove_profile());
@@ -437,6 +483,35 @@ fn update_theme_button_ui(theme_btn: &gtk::Button, theme: ThemeMode, lang: Langu
     let icon = gtk::Image::from_icon_name(Some(icon_name), gtk::IconSize::Button);
     theme_btn.set_image(Some(&icon));
     theme_btn.set_tooltip_text(Some(tooltip));
+}
+
+fn update_privacy_button_ui(privacy_btn: &gtk::ToggleButton, enabled: bool, lang: Language) {
+    let (icon_name, tooltip) = if enabled {
+        ("view-reveal-symbolic", lang.tooltip_disable_privacy_blur())
+    } else {
+        ("view-conceal-symbolic", lang.tooltip_enable_privacy_blur())
+    };
+    let icon = gtk::Image::from_icon_name(Some(icon_name), gtk::IconSize::Button);
+    privacy_btn.set_image(Some(&icon));
+    privacy_btn.set_tooltip_text(Some(tooltip));
+}
+
+fn set_privacy_blur(state: &Rc<RefCell<UiState>>, enabled: bool) {
+    let (lang, privacy_btn, webviews) = {
+        let mut st = state.borrow_mut();
+        st.privacy_blur.set(enabled);
+        st.updating_buttons = true;
+        st.widgets.privacy_btn.set_active(enabled);
+        st.updating_buttons = false;
+        let lang = st.config.borrow().resolved_language();
+        let webviews: Vec<WebView> = st.loaded_webviews.values().cloned().collect();
+        (lang, st.widgets.privacy_btn.clone(), webviews)
+    };
+
+    update_privacy_button_ui(&privacy_btn, enabled, lang);
+    for wv in webviews {
+        apply_webview_privacy_blur(&wv, enabled);
+    }
 }
 
 fn theme_css(theme: ThemeMode) -> &'static str {
@@ -740,12 +815,14 @@ fn select_profile(state: &Rc<RefCell<UiState>>, profile_id: &str) {
     let needs_webview = !state.borrow().loaded_webviews.contains_key(profile_id);
 
     if needs_webview {
-        let (config_rc, enable_devtools, stack) = {
+        let (config_rc, privacy_blur, enable_devtools, stack, notif_click_tx) = {
             let st = state.borrow();
             (
                 Rc::clone(&st.config),
+                Rc::clone(&st.privacy_blur),
                 st.enable_devtools,
                 st.stack.clone(),
+                st.notif_click_tx.clone(),
             )
         };
 
@@ -774,7 +851,9 @@ fn select_profile(state: &Rc<RefCell<UiState>>, profile_id: &str) {
         let wv = create_profile_webview(
             profile_id.to_string(),
             config_rc,
+            privacy_blur,
             enable_devtools,
+            notif_click_tx,
             on_title_change,
             on_download_status,
         );
@@ -1040,6 +1119,11 @@ fn handle_key_press(
             }
             '0' => {
                 reset_active_zoom(state);
+                return glib::Propagation::Stop;
+            }
+            'b' | 'B' if event.state().contains(gdk::ModifierType::SHIFT_MASK) => {
+                let current = state.borrow().privacy_blur.get();
+                set_privacy_blur(state, !current);
                 return glib::Propagation::Stop;
             }
             'q' | 'Q' => {
