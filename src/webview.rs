@@ -323,7 +323,7 @@ pub fn create_profile_webview(
         webview.connect_load_changed(move |wv, event| {
             if matches!(event, LoadEvent::Committed | LoadEvent::Finished) {
                 let theme = config.borrow().theme;
-                apply_webview_theme(wv, theme);
+                apply_webview_theme(wv, theme, false);
             }
         });
     }
@@ -339,29 +339,70 @@ fn webview_background_rgba(theme: ThemeMode) -> gdk::RGBA {
     }
 }
 
-/// Builds a small JS snippet that synchronizes dark/light mode with WhatsApp Web.
-pub fn theme_sync_script(theme: ThemeMode) -> String {
+/// Builds a JS snippet that synchronizes dark/light mode with WhatsApp Web,
+/// optionally reloading the page if WhatsApp Web's computed surface did not update live.
+pub fn theme_sync_script(theme: ThemeMode, allow_reload_fallback: bool) -> String {
     let (mode, is_dark) = match theme {
         ThemeMode::Dark => ("dark", true),
         ThemeMode::Light => ("light", false),
     };
+    let reload_block = if allow_reload_fallback {
+        format!(
+            r#"
+    setTimeout(function() {{
+      try {{
+        var candidates = [
+          document.querySelector('#app > div'),
+          document.getElementById('initial_startup'),
+          document.body
+        ];
+        for (var i = 0; i < candidates.length; i++) {{
+          var el = candidates[i];
+          if (!el) continue;
+          var bg = window.getComputedStyle(el).backgroundColor;
+          var m = bg && bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+          if (!m) continue;
+          var alpha = m[4] !== undefined ? parseFloat(m[4]) : 1;
+          if (alpha === 0) continue;
+          var lum = 0.299 * parseInt(m[1], 10) + 0.587 * parseInt(m[2], 10) + 0.114 * parseInt(m[3], 10);
+          if ((lum < 128) !== {is_dark}) {{
+            window.location.reload();
+          }}
+          break;
+        }}
+      }} catch (_) {{}}
+    }}, 180);"#
+        )
+    } else {
+        String::new()
+    };
+
     format!(
         r#"(function() {{
   try {{
-    document.documentElement.style.colorScheme = '{mode}';
+    var mode = '{mode}';
+    var isDark = {is_dark};
+    var serialized = JSON.stringify(mode);
+    document.documentElement.style.colorScheme = mode;
+    document.documentElement.classList.toggle('dark', isDark);
     if (document.body) {{
-      document.body.classList.toggle('dark', {is_dark});
+      document.body.classList.toggle('dark', isDark);
     }}
-    window.localStorage.setItem('theme', JSON.stringify('{mode}'));
+    window.localStorage.setItem('theme', serialized);
+    window.dispatchEvent(new StorageEvent('storage', {{
+      key: 'theme',
+      newValue: serialized,
+      storageArea: window.localStorage
+    }}));{reload_block}
   }} catch (_) {{}}
 }})();"#
     )
 }
 
 /// Applies the configured theme background and JS theme state to a loaded WebView.
-pub fn apply_webview_theme(webview: &WebView, theme: ThemeMode) {
+pub fn apply_webview_theme(webview: &WebView, theme: ThemeMode, allow_reload_fallback: bool) {
     webview.set_background_color(&webview_background_rgba(theme));
-    let script = theme_sync_script(theme);
+    let script = theme_sync_script(theme, allow_reload_fallback);
     webview.run_javascript(&script, gio::Cancellable::NONE, |_| {});
 }
 
@@ -396,12 +437,14 @@ mod tests {
 
     #[test]
     fn test_theme_sync_script() {
-        let dark_js = theme_sync_script(ThemeMode::Dark);
-        assert!(dark_js.contains("'dark'"));
-        assert!(dark_js.contains("true"));
+        let dark_no_reload = theme_sync_script(ThemeMode::Dark, false);
+        assert!(dark_no_reload.contains("'dark'"));
+        assert!(dark_no_reload.contains("true"));
+        assert!(!dark_no_reload.contains("location.reload"));
 
-        let light_js = theme_sync_script(ThemeMode::Light);
-        assert!(light_js.contains("'light'"));
-        assert!(light_js.contains("false"));
+        let light_with_reload = theme_sync_script(ThemeMode::Light, true);
+        assert!(light_with_reload.contains("'light'"));
+        assert!(light_with_reload.contains("false"));
+        assert!(light_with_reload.contains("location.reload"));
     }
 }

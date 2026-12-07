@@ -28,6 +28,7 @@ struct TranslatableWidgets {
 struct UiState {
     window: gtk::ApplicationWindow,
     config: Rc<RefCell<AppConfig>>,
+    css_provider: gtk::CssProvider,
     stack: gtk::Stack,
     profile_bar: gtk::Box,
     profile_buttons: HashMap<String, gtk::ToggleButton>,
@@ -165,9 +166,19 @@ pub fn build_ui(
         open_folder_btn,
     };
 
+    let css_provider = gtk::CssProvider::new();
+    if let Some(screen) = gdk::Screen::default() {
+        gtk::StyleContext::add_provider_for_screen(
+            &screen,
+            &css_provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+
     let state = Rc::new(RefCell::new(UiState {
         window: window.clone(),
         config: Rc::new(RefCell::new(cfg)),
+        css_provider,
         stack,
         profile_bar,
         profile_buttons: HashMap::new(),
@@ -183,7 +194,7 @@ pub fn build_ui(
     }));
 
     apply_language(&state);
-    apply_theme(&state);
+    apply_theme(&state, false);
     rebuild_profile_bar(&state);
     select_profile(&state, &active_id);
 
@@ -209,7 +220,7 @@ pub fn build_ui(
             if let Err(err) = save_res {
                 eprintln!("{}", err.localized(lang));
             }
-            apply_theme(&state);
+            apply_theme(&state, true);
         });
     }
 
@@ -374,26 +385,253 @@ fn update_theme_button_ui(theme_btn: &gtk::Button, theme: ThemeMode, lang: Langu
     theme_btn.set_tooltip_text(Some(tooltip));
 }
 
-fn apply_theme(state: &Rc<RefCell<UiState>>) {
-    let (theme, lang, theme_btn, webviews) = {
+fn theme_css(theme: ThemeMode) -> &'static str {
+    match theme {
+        ThemeMode::Dark => {
+            r#"
+window,
+dialog,
+messagedialog {
+    background-color: #111b21;
+    color: #e9edef;
+}
+headerbar,
+headerbar.titlebar,
+headerbar:backdrop,
+headerbar.titlebar:backdrop {
+    background-color: #202c33;
+    background-image: none;
+    color: #e9edef;
+    border-bottom: 1px solid #2a3942;
+    box-shadow: none;
+}
+headerbar label,
+headerbar image,
+headerbar .title {
+    color: #e9edef;
+}
+headerbar button,
+headerbar togglebutton,
+headerbar button:backdrop,
+headerbar togglebutton:backdrop,
+headerbar button.titlebutton,
+headerbar button.titlebutton:backdrop {
+    background-color: transparent;
+    background-image: none;
+    color: #e9edef;
+    border: 1px solid transparent;
+    box-shadow: none;
+    text-shadow: none;
+    -gtk-icon-shadow: none;
+}
+headerbar button:hover,
+headerbar togglebutton:hover,
+headerbar button.titlebutton:hover {
+    background-color: #2a3942;
+    border-color: #374751;
+}
+headerbar togglebutton:checked,
+headerbar togglebutton:checked:backdrop {
+    background-color: #2a3942;
+    background-image: none;
+    border-color: #00a884;
+    color: #ffffff;
+}
+popover,
+popover.background {
+    background-color: #233138;
+    background-image: none;
+    color: #e9edef;
+    border: 1px solid #2a3942;
+}
+popover modelbutton,
+popover button {
+    background-color: transparent;
+    background-image: none;
+    color: #e9edef;
+}
+popover modelbutton:hover,
+popover button:hover {
+    background-color: #182229;
+}
+popover separator {
+    background-color: #2a3942;
+}
+infobar,
+infobar.info,
+infobar > revealer > box {
+    background-color: #202c33;
+    background-image: none;
+    color: #e9edef;
+    border-top: 1px solid #2a3942;
+}
+infobar label {
+    color: #e9edef;
+}
+infobar button {
+    background-color: #2a3942;
+    background-image: none;
+    color: #e9edef;
+    border: 1px solid #374751;
+}
+dialog label,
+messagedialog label {
+    color: #e9edef;
+}
+dialog entry {
+    background-color: #202c33;
+    color: #e9edef;
+    border: 1px solid #374751;
+}
+dialog button,
+messagedialog button {
+    background-color: #202c33;
+    background-image: none;
+    color: #e9edef;
+    border: 1px solid #374751;
+}
+dialog button:hover,
+messagedialog button:hover {
+    background-color: #2a3942;
+}
+"#
+        }
+        ThemeMode::Light => {
+            r#"
+window,
+dialog,
+messagedialog {
+    background-color: #ffffff;
+    color: #111b21;
+}
+headerbar,
+headerbar.titlebar,
+headerbar:backdrop,
+headerbar.titlebar:backdrop {
+    background-color: #f0f2f5;
+    background-image: none;
+    color: #111b21;
+    border-bottom: 1px solid #d1d7db;
+    box-shadow: none;
+}
+headerbar label,
+headerbar image,
+headerbar .title {
+    color: #111b21;
+}
+headerbar button,
+headerbar togglebutton,
+headerbar button:backdrop,
+headerbar togglebutton:backdrop,
+headerbar button.titlebutton,
+headerbar button.titlebutton:backdrop {
+    background-color: transparent;
+    background-image: none;
+    color: #111b21;
+    border: 1px solid transparent;
+    box-shadow: none;
+    text-shadow: none;
+    -gtk-icon-shadow: none;
+}
+headerbar button:hover,
+headerbar togglebutton:hover,
+headerbar button.titlebutton:hover {
+    background-color: #e2e7eb;
+    border-color: #d1d7db;
+}
+headerbar togglebutton:checked,
+headerbar togglebutton:checked:backdrop {
+    background-color: #d9fdd3;
+    background-image: none;
+    border-color: #00a884;
+    color: #111b21;
+}
+popover,
+popover.background {
+    background-color: #ffffff;
+    background-image: none;
+    color: #111b21;
+    border: 1px solid #d1d7db;
+}
+popover modelbutton,
+popover button {
+    background-color: transparent;
+    background-image: none;
+    color: #111b21;
+}
+popover modelbutton:hover,
+popover button:hover {
+    background-color: #f0f2f5;
+}
+popover separator {
+    background-color: #d1d7db;
+}
+infobar,
+infobar.info,
+infobar > revealer > box {
+    background-color: #f0f2f5;
+    background-image: none;
+    color: #111b21;
+    border-top: 1px solid #d1d7db;
+}
+infobar label {
+    color: #111b21;
+}
+infobar button {
+    background-color: #ffffff;
+    background-image: none;
+    color: #111b21;
+    border: 1px solid #d1d7db;
+}
+dialog label,
+messagedialog label {
+    color: #111b21;
+}
+dialog entry {
+    background-color: #ffffff;
+    color: #111b21;
+    border: 1px solid #d1d7db;
+}
+dialog button,
+messagedialog button {
+    background-color: #f0f2f5;
+    background-image: none;
+    color: #111b21;
+    border: 1px solid #d1d7db;
+}
+dialog button:hover,
+messagedialog button:hover {
+    background-color: #e2e7eb;
+}
+"#
+        }
+    }
+}
+
+fn apply_theme(state: &Rc<RefCell<UiState>>, allow_reload_fallback: bool) {
+    let (theme, lang, css_provider, theme_btn, webviews) = {
         let st = state.borrow();
         let cfg = st.config.borrow();
         let webviews: Vec<WebView> = st.loaded_webviews.values().cloned().collect();
         (
             cfg.theme,
             cfg.resolved_language(),
+            st.css_provider.clone(),
             st.widgets.theme_btn.clone(),
             webviews,
         )
     };
 
+    if let Err(err) = css_provider.load_from_data(theme_css(theme).as_bytes()) {
+        eprintln!("Gagal memuat CSS tema GTK: {err}");
+    }
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_application_prefer_dark_theme(theme.is_dark());
     }
     update_theme_button_ui(&theme_btn, theme, lang);
 
     for wv in webviews {
-        apply_webview_theme(&wv, theme);
+        apply_webview_theme(&wv, theme, allow_reload_fallback);
     }
 }
 
@@ -870,4 +1108,25 @@ fn show_error_dialog(parent: &gtk::ApplicationWindow, message: &str) {
     );
     dialog.run();
     dialog.close();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_theme_css_contains_headerbar_and_distinct_palettes() {
+        let dark = theme_css(ThemeMode::Dark);
+        let light = theme_css(ThemeMode::Light);
+
+        assert!(dark.contains("headerbar"));
+        assert!(dark.contains("background-image: none;"));
+        assert!(dark.contains("#202c33"));
+
+        assert!(light.contains("headerbar"));
+        assert!(light.contains("background-image: none;"));
+        assert!(light.contains("#f0f2f5"));
+
+        assert_ne!(dark, light);
+    }
 }
