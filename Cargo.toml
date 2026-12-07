@@ -1,6 +1,6 @@
 [package]
 name = "rustchat"
-version = "1.0.0"
+version = "1.1.0-rc.1"
 edition = "2021"
 description = "Lightweight pure-Rust WhatsApp Web desktop client for Linux and Windows with multi-profile support"
 
