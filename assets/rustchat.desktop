@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=RustChat
+Comment=WhatsApp Web desktop client with multi-profile support
+Comment[id]=Klien desktop WhatsApp Web dengan dukungan multi-profil
+Exec=/usr/bin/rustchat %U
+Icon=rustchat
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+StartupNotify=true
+StartupWMClass=rustchat
