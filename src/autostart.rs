@@ -1,4 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 
 /// Builds the XDG `.desktop` entry contents for `~/.config/autostart/rustchat.desktop`.
 #[allow(dead_code)]
