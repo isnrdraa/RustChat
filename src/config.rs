@@ -31,6 +31,31 @@ const DEFAULT_PROFILE_NAME: &str = "Default";
 const DEFAULT_WINDOW_WIDTH: i32 = 1200;
 const DEFAULT_WINDOW_HEIGHT: i32 = 800;
 
+/// UI and WebView theme preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ThemeMode {
+    #[default]
+    #[serde(rename = "light")]
+    Light,
+    #[serde(rename = "dark")]
+    Dark,
+}
+
+impl ThemeMode {
+    /// Toggles between light and dark themes.
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Light => Self::Dark,
+            Self::Dark => Self::Light,
+        }
+    }
+
+    /// Returns `true` when dark mode is active.
+    pub fn is_dark(self) -> bool {
+        matches!(self, Self::Dark)
+    }
+}
+
 /// Represents a single isolated WhatsApp Web account profile.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Profile {
@@ -44,6 +69,7 @@ pub struct Profile {
 pub struct AppConfig {
     pub active_profile_id: String,
     pub language: Option<Language>,
+    pub theme: ThemeMode,
     pub download_base_dir: Option<PathBuf>,
     pub window_width: i32,
     pub window_height: i32,
@@ -55,6 +81,7 @@ impl Default for AppConfig {
         Self {
             active_profile_id: DEFAULT_PROFILE_ID.to_string(),
             language: None,
+            theme: ThemeMode::Light,
             download_base_dir: None,
             window_width: DEFAULT_WINDOW_WIDTH,
             window_height: DEFAULT_WINDOW_HEIGHT,
@@ -459,6 +486,7 @@ mod tests {
         let mut cfg = AppConfig {
             active_profile_id: "nonexistent".to_string(),
             language: None,
+            theme: ThemeMode::Light,
             window_width: 10,
             window_height: 10,
             profiles: vec![],
@@ -473,6 +501,44 @@ mod tests {
         assert!(cfg.find_profile("DEFAULT").is_some());
         assert!(cfg.find_profile("default").is_some());
         assert!(cfg.find_profile("missing").is_none());
+    }
+
+    #[test]
+    fn test_theme_mode_toggle_and_toml_roundtrip() {
+        assert!(!ThemeMode::Light.is_dark());
+        assert!(ThemeMode::Dark.is_dark());
+        assert_eq!(ThemeMode::Light.toggle(), ThemeMode::Dark);
+        assert_eq!(ThemeMode::Dark.toggle(), ThemeMode::Light);
+
+        let cfg_dark = AppConfig {
+            theme: ThemeMode::Dark,
+            ..Default::default()
+        };
+        let toml_dark = toml::to_string_pretty(&cfg_dark).expect("serialize dark");
+        assert!(toml_dark.contains("theme = \"dark\""));
+        let parsed_dark: AppConfig = toml::from_str(&toml_dark).expect("deserialize dark");
+        assert_eq!(parsed_dark.theme, ThemeMode::Dark);
+
+        let cfg_light = AppConfig {
+            theme: ThemeMode::Light,
+            ..Default::default()
+        };
+        let toml_light = toml::to_string_pretty(&cfg_light).expect("serialize light");
+        assert!(toml_light.contains("theme = \"light\""));
+        let parsed_light: AppConfig = toml::from_str(&toml_light).expect("deserialize light");
+        assert_eq!(parsed_light.theme, ThemeMode::Light);
+
+        let omitted_theme_toml = r#"
+active_profile_id = "default"
+window_width = 1200
+window_height = 800
+[[profiles]]
+id = "default"
+name = "Default"
+"#;
+        let parsed_default: AppConfig =
+            toml::from_str(omitted_theme_toml).expect("deserialize omitted theme");
+        assert_eq!(parsed_default.theme, ThemeMode::Light);
     }
 
     #[test]

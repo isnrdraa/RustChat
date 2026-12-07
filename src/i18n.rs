@@ -72,6 +72,20 @@ impl Language {
         }
     }
 
+    pub fn tooltip_switch_to_dark(self) -> &'static str {
+        match self {
+            Self::En => "Switch to Dark Mode",
+            Self::Id => "Ganti ke Mode Gelap",
+        }
+    }
+
+    pub fn tooltip_switch_to_light(self) -> &'static str {
+        match self {
+            Self::En => "Switch to Light Mode",
+            Self::Id => "Ganti ke Mode Terang",
+        }
+    }
+
     pub fn menu_rename_profile(self) -> &'static str {
         match self {
             Self::En => "Rename Profile...",
@@ -379,6 +393,12 @@ mod tests {
         assert!(!en.tooltip_add_profile().is_empty());
         assert!(!id.tooltip_add_profile().is_empty());
         assert_ne!(en.tooltip_add_profile(), id.tooltip_add_profile());
+        assert!(!en.tooltip_switch_to_dark().is_empty());
+        assert!(!id.tooltip_switch_to_dark().is_empty());
+        assert_ne!(en.tooltip_switch_to_dark(), id.tooltip_switch_to_dark());
+        assert!(!en.tooltip_switch_to_light().is_empty());
+        assert!(!id.tooltip_switch_to_light().is_empty());
+        assert_ne!(en.tooltip_switch_to_light(), id.tooltip_switch_to_light());
         assert_ne!(en.menu_toggle_language(), id.menu_toggle_language());
         assert_ne!(en.banner_language_switched(), id.banner_language_switched());
         assert_ne!(en.err_min_one_profile(), id.err_min_one_profile());

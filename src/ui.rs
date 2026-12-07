@@ -1,6 +1,6 @@
-use crate::config::AppConfig;
+use crate::config::{AppConfig, ThemeMode};
 use crate::i18n::Language;
-use crate::webview::{create_profile_webview, open_directory};
+use crate::webview::{apply_webview_theme, create_profile_webview, open_directory};
 use gdk::prelude::*;
 use gtk::prelude::*;
 use std::cell::RefCell;
@@ -13,6 +13,7 @@ use webkit2gtk::{WebView, WebViewExt};
 struct TranslatableWidgets {
     add_btn: gtk::Button,
     reload_btn: gtk::Button,
+    theme_btn: gtk::Button,
     downloads_btn: gtk::Button,
     menu_btn: gtk::MenuButton,
     rename_item: gtk::ModelButton,
@@ -83,6 +84,7 @@ pub fn build_ui(
 
     let reload_btn =
         gtk::Button::from_icon_name(Some("view-refresh-symbolic"), gtk::IconSize::Button);
+    let theme_btn = gtk::Button::new();
     let downloads_btn =
         gtk::Button::from_icon_name(Some("folder-download-symbolic"), gtk::IconSize::Button);
 
@@ -120,6 +122,7 @@ pub fn build_ui(
 
     header.pack_end(&menu_btn);
     header.pack_end(&downloads_btn);
+    header.pack_end(&theme_btn);
     header.pack_end(&reload_btn);
     window.set_titlebar(Some(&header));
 
@@ -150,6 +153,7 @@ pub fn build_ui(
     let widgets = TranslatableWidgets {
         add_btn: add_btn.clone(),
         reload_btn: reload_btn.clone(),
+        theme_btn: theme_btn.clone(),
         downloads_btn: downloads_btn.clone(),
         menu_btn: menu_btn.clone(),
         rename_item: rename_item.clone(),
@@ -179,6 +183,7 @@ pub fn build_ui(
     }));
 
     apply_language(&state);
+    apply_theme(&state);
     rebuild_profile_bar(&state);
     select_profile(&state, &active_id);
 
@@ -190,6 +195,22 @@ pub fn build_ui(
     {
         let state = Rc::clone(&state);
         reload_btn.connect_clicked(move |_| reload_active_webview(&state));
+    }
+
+    {
+        let state = Rc::clone(&state);
+        theme_btn.connect_clicked(move |_| {
+            let (lang, save_res) = {
+                let st = state.borrow();
+                let mut cfg = st.config.borrow_mut();
+                cfg.theme = cfg.theme.toggle();
+                (cfg.resolved_language(), cfg.save())
+            };
+            if let Err(err) = save_res {
+                eprintln!("{}", err.localized(lang));
+            }
+            apply_theme(&state);
+        });
     }
 
     {
@@ -312,10 +333,10 @@ pub fn build_ui(
 }
 
 fn apply_language(state: &Rc<RefCell<UiState>>) {
-    let (lang, widgets) = {
+    let (lang, theme, widgets) = {
         let st = state.borrow();
-        let lang = st.config.borrow().resolved_language();
-        (lang, st.widgets.clone())
+        let cfg = st.config.borrow();
+        (cfg.resolved_language(), cfg.theme, st.widgets.clone())
     };
 
     widgets
@@ -328,6 +349,7 @@ fn apply_language(state: &Rc<RefCell<UiState>>) {
         .downloads_btn
         .set_tooltip_text(Some(lang.tooltip_open_downloads()));
     widgets.menu_btn.set_tooltip_text(Some(lang.tooltip_menu()));
+    update_theme_button_ui(&widgets.theme_btn, theme, lang);
 
     widgets.rename_item.set_label(lang.menu_rename_profile());
     widgets.remove_item.set_label(lang.menu_remove_profile());
@@ -338,6 +360,40 @@ fn apply_language(state: &Rc<RefCell<UiState>>) {
 
     if let Some(ref btn) = widgets.open_folder_btn {
         btn.set_label(lang.btn_open_folder());
+    }
+}
+
+fn update_theme_button_ui(theme_btn: &gtk::Button, theme: ThemeMode, lang: Language) {
+    let (icon_name, tooltip) = if theme.is_dark() {
+        ("weather-clear-symbolic", lang.tooltip_switch_to_light())
+    } else {
+        ("weather-clear-night-symbolic", lang.tooltip_switch_to_dark())
+    };
+    let icon = gtk::Image::from_icon_name(Some(icon_name), gtk::IconSize::Button);
+    theme_btn.set_image(Some(&icon));
+    theme_btn.set_tooltip_text(Some(tooltip));
+}
+
+fn apply_theme(state: &Rc<RefCell<UiState>>) {
+    let (theme, lang, theme_btn, webviews) = {
+        let st = state.borrow();
+        let cfg = st.config.borrow();
+        let webviews: Vec<WebView> = st.loaded_webviews.values().cloned().collect();
+        (
+            cfg.theme,
+            cfg.resolved_language(),
+            st.widgets.theme_btn.clone(),
+            webviews,
+        )
+    };
+
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_application_prefer_dark_theme(theme.is_dark());
+    }
+    update_theme_button_ui(&theme_btn, theme, lang);
+
+    for wv in webviews {
+        apply_webview_theme(&wv, theme);
     }
 }
 

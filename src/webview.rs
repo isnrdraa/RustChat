@@ -1,5 +1,5 @@
 use crate::config::{
-    profile_cache_dir, profile_data_dir, unique_download_path, AppConfig,
+    profile_cache_dir, profile_data_dir, unique_download_path, AppConfig, ThemeMode,
 };
 use gio::prelude::*;
 use std::cell::RefCell;
@@ -10,7 +10,7 @@ use std::rc::Rc;
 use url::Url;
 use webkit2gtk::{
     CookieAcceptPolicy, CookieManagerExt, CookiePersistentStorage, DeviceInfoPermissionRequest,
-    DownloadExt, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType,
+    DownloadExt, LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType,
     NotificationExt, NotificationPermissionRequest, PermissionRequestExt, PolicyDecisionExt,
     PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt,
     URIRequestExt, UserMediaPermissionRequest, WebContext, WebContextExt, WebView, WebViewExt,
@@ -210,6 +210,7 @@ pub fn create_profile_webview(
     }
 
     let webview = WebView::with_context(&web_context);
+    webview.set_background_color(&webview_background_rgba(config.borrow().theme));
 
     if let Some(settings) = WebViewExt::settings(&webview) {
         settings.set_user_agent(Some(USER_AGENT));
@@ -317,8 +318,51 @@ pub fn create_profile_webview(
         on_title_change(unread);
     });
 
+    {
+        let config = Rc::clone(&config);
+        webview.connect_load_changed(move |wv, event| {
+            if matches!(event, LoadEvent::Committed | LoadEvent::Finished) {
+                let theme = config.borrow().theme;
+                apply_webview_theme(wv, theme);
+            }
+        });
+    }
+
     webview.load_uri(WHATSAPP_URL);
     webview
+}
+
+fn webview_background_rgba(theme: ThemeMode) -> gdk::RGBA {
+    match theme {
+        ThemeMode::Dark => gdk::RGBA::new(0.067, 0.106, 0.129, 1.0),
+        ThemeMode::Light => gdk::RGBA::new(1.0, 1.0, 1.0, 1.0),
+    }
+}
+
+/// Builds a small JS snippet that synchronizes dark/light mode with WhatsApp Web.
+pub fn theme_sync_script(theme: ThemeMode) -> String {
+    let (mode, is_dark) = match theme {
+        ThemeMode::Dark => ("dark", true),
+        ThemeMode::Light => ("light", false),
+    };
+    format!(
+        r#"(function() {{
+  try {{
+    document.documentElement.style.colorScheme = '{mode}';
+    if (document.body) {{
+      document.body.classList.toggle('dark', {is_dark});
+    }}
+    window.localStorage.setItem('theme', JSON.stringify('{mode}'));
+  }} catch (_) {{}}
+}})();"#
+    )
+}
+
+/// Applies the configured theme background and JS theme state to a loaded WebView.
+pub fn apply_webview_theme(webview: &WebView, theme: ThemeMode) {
+    webview.set_background_color(&webview_background_rgba(theme));
+    let script = theme_sync_script(theme);
+    webview.run_javascript(&script, gio::Cancellable::NONE, |_| {});
 }
 
 #[cfg(test)]
@@ -348,5 +392,16 @@ mod tests {
         assert_eq!(parse_unread_count("WhatsApp"), None);
         assert_eq!(parse_unread_count("(abc) WhatsApp"), None);
         assert_eq!(parse_unread_count("() WhatsApp"), None);
+    }
+
+    #[test]
+    fn test_theme_sync_script() {
+        let dark_js = theme_sync_script(ThemeMode::Dark);
+        assert!(dark_js.contains("'dark'"));
+        assert!(dark_js.contains("true"));
+
+        let light_js = theme_sync_script(ThemeMode::Light);
+        assert!(light_js.contains("'light'"));
+        assert!(light_js.contains("false"));
     }
 }
