@@ -1,0 +1,704 @@
+use crate::config::AppConfig;
+use crate::webview::{create_profile_webview, open_directory};
+use gdk::prelude::*;
+use gtk::prelude::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use webkit2gtk::{WebView, WebViewExt};
+
+struct UiState {
+    window: gtk::ApplicationWindow,
+    config: Rc<RefCell<AppConfig>>,
+    stack: gtk::Stack,
+    profile_bar: gtk::Box,
+    profile_buttons: HashMap<String, gtk::ToggleButton>,
+    loaded_webviews: HashMap<String, WebView>,
+    unread_counts: HashMap<String, u32>,
+    info_bar: gtk::InfoBar,
+    info_label: gtk::Label,
+    info_generation: u64,
+    last_download_dir: Rc<RefCell<Option<PathBuf>>>,
+    updating_buttons: bool,
+    enable_devtools: bool,
+}
+
+/// Builds the main application window with multi-profile header bar, WebView stack, and shortcuts.
+pub fn build_ui(
+    app: &gtk::Application,
+    initial_profile: Option<String>,
+    enable_devtools: bool,
+) -> gtk::ApplicationWindow {
+    let mut cfg = AppConfig::load();
+    if let Some(ref query) = initial_profile {
+        if let Some(profile) = cfg.find_profile(query) {
+            cfg.active_profile_id = profile.id.clone();
+        } else {
+            eprintln!("Profil '{query}' tidak ditemukan; memakai profil aktif tersimpan.");
+        }
+    }
+
+    let window = gtk::ApplicationWindow::builder()
+        .application(app)
+        .title("RustChat")
+        .default_width(cfg.window_width)
+        .default_height(cfg.window_height)
+        .build();
+
+    let header = gtk::HeaderBar::new();
+    header.set_show_close_button(true);
+    header.set_title(Some("RustChat"));
+
+    let left_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let profile_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let add_btn = gtk::Button::from_icon_name(Some("list-add-symbolic"), gtk::IconSize::Button);
+    add_btn.set_tooltip_text(Some("Tambah Profil Baru"));
+
+    left_box.pack_start(&profile_bar, false, false, 0);
+    left_box.pack_start(&add_btn, false, false, 0);
+    header.pack_start(&left_box);
+
+    let reload_btn =
+        gtk::Button::from_icon_name(Some("view-refresh-symbolic"), gtk::IconSize::Button);
+    reload_btn.set_tooltip_text(Some("Muat Ulang (Ctrl+R)"));
+
+    let downloads_btn =
+        gtk::Button::from_icon_name(Some("folder-download-symbolic"), gtk::IconSize::Button);
+    downloads_btn.set_tooltip_text(Some("Buka Folder Download Profil"));
+
+    let menu_btn = gtk::MenuButton::new();
+    let menu_icon = gtk::Image::from_icon_name(Some("open-menu-symbolic"), gtk::IconSize::Button);
+    menu_btn.set_image(Some(&menu_icon));
+    menu_btn.set_tooltip_text(Some("Menu Profil & Tampilan"));
+
+    let popover = gtk::Popover::new(Some(&menu_btn));
+    let popover_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    popover_box.set_margin_top(6);
+    popover_box.set_margin_bottom(6);
+    popover_box.set_margin_start(6);
+    popover_box.set_margin_end(6);
+
+    let rename_item = make_menu_button("Ganti Nama Profil...");
+    let remove_item = make_menu_button("Hapus Profil...");
+    let sep = gtk::Separator::new(gtk::Orientation::Horizontal);
+    let zoom_in_item = make_menu_button("Zoom In (Ctrl++)");
+    let zoom_out_item = make_menu_button("Zoom Out (Ctrl+-)");
+    let zoom_reset_item = make_menu_button("Reset Zoom (Ctrl+0)");
+
+    popover_box.pack_start(&rename_item, false, false, 0);
+    popover_box.pack_start(&remove_item, false, false, 0);
+    popover_box.pack_start(&sep, false, false, 4);
+    popover_box.pack_start(&zoom_in_item, false, false, 0);
+    popover_box.pack_start(&zoom_out_item, false, false, 0);
+    popover_box.pack_start(&zoom_reset_item, false, false, 0);
+    popover_box.show_all();
+    popover.add(&popover_box);
+    menu_btn.set_popover(Some(&popover));
+
+    header.pack_end(&menu_btn);
+    header.pack_end(&downloads_btn);
+    header.pack_end(&reload_btn);
+    window.set_titlebar(Some(&header));
+
+    let stack = gtk::Stack::new();
+    stack.set_vexpand(true);
+    stack.set_hexpand(true);
+
+    let info_bar = gtk::InfoBar::new();
+    info_bar.set_message_type(gtk::MessageType::Info);
+    info_bar.set_show_close_button(true);
+    info_bar.set_no_show_all(true);
+    let info_label = gtk::Label::new(None);
+    info_label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    info_label.show();
+    info_bar.content_area().add(&info_label);
+    if let Some(open_folder_btn) = info_bar.add_button("Buka Folder", gtk::ResponseType::Apply) {
+        open_folder_btn.show();
+    }
+
+    let main_vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    main_vbox.pack_start(&stack, true, true, 0);
+    main_vbox.pack_start(&info_bar, false, false, 0);
+    window.add(&main_vbox);
+
+    let active_id = cfg.active_profile_id.clone();
+    let state = Rc::new(RefCell::new(UiState {
+        window: window.clone(),
+        config: Rc::new(RefCell::new(cfg)),
+        stack,
+        profile_bar,
+        profile_buttons: HashMap::new(),
+        loaded_webviews: HashMap::new(),
+        unread_counts: HashMap::new(),
+        info_bar: info_bar.clone(),
+        info_label,
+        info_generation: 0,
+        last_download_dir: Rc::new(RefCell::new(None)),
+        updating_buttons: false,
+        enable_devtools,
+    }));
+
+    rebuild_profile_bar(&state);
+    select_profile(&state, &active_id);
+
+    {
+        let state = Rc::clone(&state);
+        add_btn.connect_clicked(move |_| show_add_profile_dialog(&state));
+    }
+
+    {
+        let state = Rc::clone(&state);
+        reload_btn.connect_clicked(move |_| reload_active_webview(&state));
+    }
+
+    {
+        let state = Rc::clone(&state);
+        downloads_btn.connect_clicked(move |_| {
+            let dir = {
+                let st = state.borrow();
+                let cfg = st.config.borrow();
+                cfg.profile_download_dir(&cfg.active_profile_id)
+            };
+            open_directory(&dir);
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        let popover = popover.clone();
+        rename_item.connect_clicked(move |_| {
+            popover.popdown();
+            show_rename_profile_dialog(&state);
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        let popover = popover.clone();
+        remove_item.connect_clicked(move |_| {
+            popover.popdown();
+            show_remove_profile_dialog(&state);
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        let popover = popover.clone();
+        zoom_in_item.connect_clicked(move |_| {
+            popover.popdown();
+            adjust_active_zoom(&state, 0.1);
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        let popover = popover.clone();
+        zoom_out_item.connect_clicked(move |_| {
+            popover.popdown();
+            adjust_active_zoom(&state, -0.1);
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        let popover = popover.clone();
+        zoom_reset_item.connect_clicked(move |_| {
+            popover.popdown();
+            reset_active_zoom(&state);
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        info_bar.connect_response(move |bar, resp| {
+            if resp == gtk::ResponseType::Apply {
+                let maybe_dir = state.borrow().last_download_dir.borrow().clone();
+                if let Some(dir) = maybe_dir {
+                    open_directory(&dir);
+                }
+            }
+            bar.hide();
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        let app_clone = app.clone();
+        window.connect_key_press_event(move |_, event| {
+            handle_key_press(&state, &app_clone, event)
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        window.connect_delete_event(move |win, _| {
+            let (width, height) = win.size();
+            let st = state.borrow();
+            let mut cfg = st.config.borrow_mut();
+            cfg.window_width = width;
+            cfg.window_height = height;
+            if let Err(err) = cfg.save() {
+                eprintln!("Gagal menyimpan ukuran jendela: {err}");
+            }
+            glib::Propagation::Proceed
+        });
+    }
+
+    window
+}
+
+fn make_menu_button(label: &str) -> gtk::ModelButton {
+    let btn = gtk::ModelButton::new();
+    btn.set_label(label);
+    btn
+}
+
+fn rebuild_profile_bar(state: &Rc<RefCell<UiState>>) {
+    let (profile_bar, profiles, active_id, unread_counts) = {
+        let mut st = state.borrow_mut();
+        for child in st.profile_bar.children() {
+            st.profile_bar.remove(&child);
+        }
+        st.profile_buttons.clear();
+        let cfg = st.config.borrow();
+        (
+            st.profile_bar.clone(),
+            cfg.profiles.clone(),
+            cfg.active_profile_id.clone(),
+            st.unread_counts.clone(),
+        )
+    };
+
+    for profile in profiles {
+        let label = format_profile_label(&profile.name, unread_counts.get(&profile.id).copied());
+        let btn = gtk::ToggleButton::with_label(&label);
+        btn.set_active(profile.id == active_id);
+
+        let pid = profile.id.clone();
+        let state_clone = Rc::clone(state);
+        btn.connect_toggled(move |b| {
+            if state_clone.borrow().updating_buttons {
+                return;
+            }
+            if b.is_active() {
+                select_profile(&state_clone, &pid);
+            } else {
+                // Keep at least the active profile toggle depressed when clicked again.
+                let is_current = state_clone.borrow().config.borrow().active_profile_id == pid;
+                if is_current {
+                    state_clone.borrow_mut().updating_buttons = true;
+                    b.set_active(true);
+                    state_clone.borrow_mut().updating_buttons = false;
+                }
+            }
+        });
+
+        profile_bar.pack_start(&btn, false, false, 0);
+        state.borrow_mut().profile_buttons.insert(profile.id, btn);
+    }
+
+    profile_bar.show_all();
+}
+
+fn select_profile(state: &Rc<RefCell<UiState>>, profile_id: &str) {
+    let needs_webview = !state.borrow().loaded_webviews.contains_key(profile_id);
+
+    if needs_webview {
+        let (config_rc, enable_devtools, stack) = {
+            let st = state.borrow();
+            (
+                Rc::clone(&st.config),
+                st.enable_devtools,
+                st.stack.clone(),
+            )
+        };
+
+        let pid_title = profile_id.to_string();
+        let state_title = Rc::clone(state);
+        let on_title_change = Box::new(move |unread: Option<u32>| {
+            {
+                let mut st = state_title.borrow_mut();
+                match unread {
+                    Some(n) if n > 0 => {
+                        st.unread_counts.insert(pid_title.clone(), n);
+                    }
+                    _ => {
+                        st.unread_counts.remove(&pid_title);
+                    }
+                }
+            }
+            refresh_profile_labels_and_title(&state_title);
+        });
+
+        let state_dl = Rc::clone(state);
+        let on_download_status = Box::new(move |message: String, dir: Option<PathBuf>| {
+            show_info_banner(&state_dl, &message, dir);
+        });
+
+        let wv = create_profile_webview(
+            profile_id.to_string(),
+            config_rc,
+            enable_devtools,
+            on_title_change,
+            on_download_status,
+        );
+        wv.show();
+        stack.add_named(&wv, profile_id);
+        state
+            .borrow_mut()
+            .loaded_webviews
+            .insert(profile_id.to_string(), wv);
+    }
+
+    {
+        let mut st = state.borrow_mut();
+        st.stack.set_visible_child_name(profile_id);
+
+        st.updating_buttons = true;
+        for (id, btn) in &st.profile_buttons {
+            btn.set_active(id == profile_id);
+        }
+        st.updating_buttons = false;
+
+        {
+            let mut cfg = st.config.borrow_mut();
+            if cfg.active_profile_id != profile_id {
+                cfg.active_profile_id = profile_id.to_string();
+                if let Err(err) = cfg.save() {
+                    eprintln!("Gagal menyimpan profil aktif: {err}");
+                }
+            }
+        }
+    }
+
+    refresh_profile_labels_and_title(state);
+}
+
+fn format_profile_label(name: &str, unread: Option<u32>) -> String {
+    match unread {
+        Some(n) if n > 0 => format!("{name} ({n})"),
+        _ => name.to_string(),
+    }
+}
+
+fn refresh_profile_labels_and_title(state: &Rc<RefCell<UiState>>) {
+    let st = state.borrow();
+    let cfg = st.config.borrow();
+
+    for profile in &cfg.profiles {
+        if let Some(btn) = st.profile_buttons.get(&profile.id) {
+            let unread = st.unread_counts.get(&profile.id).copied();
+            btn.set_label(&format_profile_label(&profile.name, unread));
+        }
+    }
+
+    let active_name = cfg
+        .profiles
+        .iter()
+        .find(|p| p.id == cfg.active_profile_id)
+        .map(|p| p.name.as_str())
+        .unwrap_or("Default");
+    let active_unread = st.unread_counts.get(&cfg.active_profile_id).copied();
+
+    let title = match active_unread {
+        Some(n) if n > 0 => format!("({n}) RustChat — {active_name}"),
+        _ => format!("RustChat — {active_name}"),
+    };
+    st.window.set_title(&title);
+}
+
+fn show_info_banner(state: &Rc<RefCell<UiState>>, message: &str, dir: Option<PathBuf>) {
+    let (info_bar, generation) = {
+        let mut st = state.borrow_mut();
+        st.info_generation = st.info_generation.wrapping_add(1);
+        *st.last_download_dir.borrow_mut() = dir;
+        st.info_label.set_text(message);
+        st.info_bar.show();
+        (st.info_bar.clone(), st.info_generation)
+    };
+
+    let state_clone = Rc::clone(state);
+    glib::timeout_add_seconds_local_once(5, move || {
+        if state_clone.borrow().info_generation == generation {
+            info_bar.hide();
+        }
+    });
+}
+
+fn active_webview(state: &Rc<RefCell<UiState>>) -> Option<WebView> {
+    let st = state.borrow();
+    let active_id = st.config.borrow().active_profile_id.clone();
+    st.loaded_webviews.get(&active_id).cloned()
+}
+
+fn reload_active_webview(state: &Rc<RefCell<UiState>>) {
+    if let Some(wv) = active_webview(state) {
+        wv.reload();
+    }
+}
+
+fn adjust_active_zoom(state: &Rc<RefCell<UiState>>, delta: f64) {
+    if let Some(wv) = active_webview(state) {
+        let next = (wv.zoom_level() + delta).clamp(0.5, 2.5);
+        wv.set_zoom_level(next);
+    }
+}
+
+fn reset_active_zoom(state: &Rc<RefCell<UiState>>) {
+    if let Some(wv) = active_webview(state) {
+        wv.set_zoom_level(1.0);
+    }
+}
+
+fn handle_key_press(
+    state: &Rc<RefCell<UiState>>,
+    app: &gtk::Application,
+    event: &gdk::EventKey,
+) -> glib::Propagation {
+    let keyval = event.keyval();
+    if keyval == gdk::keys::constants::F5 {
+        reload_active_webview(state);
+        return glib::Propagation::Stop;
+    }
+
+    if !event.state().contains(gdk::ModifierType::CONTROL_MASK) {
+        return glib::Propagation::Proceed;
+    }
+
+    if keyval == gdk::keys::constants::KP_Add {
+        adjust_active_zoom(state, 0.1);
+        return glib::Propagation::Stop;
+    }
+    if keyval == gdk::keys::constants::KP_Subtract {
+        adjust_active_zoom(state, -0.1);
+        return glib::Propagation::Stop;
+    }
+    if keyval == gdk::keys::constants::KP_0 {
+        reset_active_zoom(state);
+        return glib::Propagation::Stop;
+    }
+
+    if let Some(ch) = keyval.to_unicode() {
+        match ch {
+            '1'..='9' => {
+                let idx = (ch as usize) - ('1' as usize);
+                let target_id = state
+                    .borrow()
+                    .config
+                    .borrow()
+                    .profiles
+                    .get(idx)
+                    .map(|p| p.id.clone());
+                if let Some(id) = target_id {
+                    select_profile(state, &id);
+                }
+                return glib::Propagation::Stop;
+            }
+            'r' | 'R' => {
+                reload_active_webview(state);
+                return glib::Propagation::Stop;
+            }
+            '+' | '=' => {
+                adjust_active_zoom(state, 0.1);
+                return glib::Propagation::Stop;
+            }
+            '-' => {
+                adjust_active_zoom(state, -0.1);
+                return glib::Propagation::Stop;
+            }
+            '0' => {
+                reset_active_zoom(state);
+                return glib::Propagation::Stop;
+            }
+            'q' | 'Q' => {
+                app.quit();
+                return glib::Propagation::Stop;
+            }
+            _ => {}
+        }
+    }
+
+    glib::Propagation::Proceed
+}
+
+fn show_add_profile_dialog(state: &Rc<RefCell<UiState>>) {
+    let parent = state.borrow().window.clone();
+    let Some(name) = prompt_profile_name(
+        &parent,
+        "Tambah Profil Baru",
+        "Nama profil (misal: Kerja, Pribadi, Bisnis):",
+        "",
+        "Tambah",
+    ) else {
+        return;
+    };
+
+    let result = state.borrow().config.borrow_mut().add_profile(&name);
+    match result {
+        Ok(profile) => {
+            rebuild_profile_bar(state);
+            select_profile(state, &profile.id);
+        }
+        Err(err) => show_error_dialog(&parent, &err),
+    }
+}
+
+fn show_rename_profile_dialog(state: &Rc<RefCell<UiState>>) {
+    let (parent, active_id, current_name) = {
+        let st = state.borrow();
+        let cfg = st.config.borrow();
+        let id = cfg.active_profile_id.clone();
+        let name = cfg
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        (st.window.clone(), id, name)
+    };
+
+    let Some(new_name) = prompt_profile_name(
+        &parent,
+        "Ganti Nama Profil",
+        "Masukkan nama baru untuk profil ini:",
+        &current_name,
+        "Simpan",
+    ) else {
+        return;
+    };
+
+    let result = state
+        .borrow()
+        .config
+        .borrow_mut()
+        .rename_profile(&active_id, &new_name);
+    match result {
+        Ok(()) => refresh_profile_labels_and_title(state),
+        Err(err) => show_error_dialog(&parent, &err),
+    }
+}
+
+fn show_remove_profile_dialog(state: &Rc<RefCell<UiState>>) {
+    let (parent, active_id, active_name, profile_count, download_dir) = {
+        let st = state.borrow();
+        let cfg = st.config.borrow();
+        let id = cfg.active_profile_id.clone();
+        let name = cfg
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| id.clone());
+        let dl_dir = cfg.profile_download_dir(&id);
+        (st.window.clone(), id, name, cfg.profiles.len(), dl_dir)
+    };
+
+    if profile_count <= 1 {
+        show_error_dialog(&parent, "Minimal harus ada 1 profil aktif.");
+        return;
+    }
+
+    let dialog = gtk::MessageDialog::new(
+        Some(&parent),
+        gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+        gtk::MessageType::Warning,
+        gtk::ButtonsType::None,
+        &format!("Hapus profil \"{active_name}\"?"),
+    );
+    dialog.set_secondary_text(Some(&format!(
+        "Sesi login WhatsApp dan cache untuk profil ini akan dihapus.\nFile yang sudah didownload di {} tetap aman dan tidak ikut dihapus.",
+        download_dir.display()
+    )));
+    dialog.add_button("Batal", gtk::ResponseType::Cancel);
+    dialog.add_button("Hapus Profil", gtk::ResponseType::Accept);
+
+    let response = dialog.run();
+    dialog.close();
+    if response != gtk::ResponseType::Accept {
+        return;
+    }
+
+    let removal_result = state
+        .borrow()
+        .config
+        .borrow_mut()
+        .remove_profile(&active_id);
+    match removal_result {
+        Ok(_) => {
+            let next_active_id = {
+                let mut st = state.borrow_mut();
+                if let Some(wv) = st.loaded_webviews.remove(&active_id) {
+                    st.stack.remove(&wv);
+                }
+                st.unread_counts.remove(&active_id);
+                let next = st.config.borrow().active_profile_id.clone();
+                next
+            };
+            AppConfig::delete_profile_storage(&active_id);
+            rebuild_profile_bar(state);
+            select_profile(state, &next_active_id);
+        }
+        Err(err) => show_error_dialog(&parent, &err),
+    }
+}
+
+fn prompt_profile_name(
+    parent: &gtk::ApplicationWindow,
+    title: &str,
+    prompt: &str,
+    initial_text: &str,
+    confirm_label: &str,
+) -> Option<String> {
+    let dialog = gtk::Dialog::with_buttons(
+        Some(title),
+        Some(parent),
+        gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+        &[
+            ("Batal", gtk::ResponseType::Cancel),
+            (confirm_label, gtk::ResponseType::Ok),
+        ],
+    );
+    dialog.set_default_response(gtk::ResponseType::Ok);
+
+    let content = dialog.content_area();
+    content.set_spacing(8);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+
+    let label = gtk::Label::new(Some(prompt));
+    label.set_halign(gtk::Align::Start);
+
+    let entry = gtk::Entry::new();
+    entry.set_text(initial_text);
+    entry.set_activates_default(true);
+    entry.set_width_chars(30);
+
+    content.pack_start(&label, false, false, 0);
+    content.pack_start(&entry, false, false, 0);
+    content.show_all();
+
+    let response = dialog.run();
+    let value = entry.text().to_string();
+    dialog.close();
+
+    if response == gtk::ResponseType::Ok {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn show_error_dialog(parent: &gtk::ApplicationWindow, message: &str) {
+    let dialog = gtk::MessageDialog::new(
+        Some(parent),
+        gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+        gtk::MessageType::Error,
+        gtk::ButtonsType::Ok,
+        message,
+    );
+    dialog.run();
+    dialog.close();
+}

@@ -1,0 +1,447 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const APP_DIR_NAME: &str = "rustchat";
+const DEFAULT_PROFILE_ID: &str = "default";
+const DEFAULT_PROFILE_NAME: &str = "Default";
+const DEFAULT_WINDOW_WIDTH: i32 = 1200;
+const DEFAULT_WINDOW_HEIGHT: i32 = 800;
+
+/// Represents a single isolated WhatsApp Web account profile.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+}
+
+/// Application configuration persisted at `~/.config/rustchat/config.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AppConfig {
+    pub active_profile_id: String,
+    pub download_base_dir: Option<PathBuf>,
+    pub window_width: i32,
+    pub window_height: i32,
+    pub profiles: Vec<Profile>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            active_profile_id: DEFAULT_PROFILE_ID.to_string(),
+            download_base_dir: None,
+            window_width: DEFAULT_WINDOW_WIDTH,
+            window_height: DEFAULT_WINDOW_HEIGHT,
+            profiles: vec![Profile {
+                id: DEFAULT_PROFILE_ID.to_string(),
+                name: DEFAULT_PROFILE_NAME.to_string(),
+            }],
+        }
+    }
+}
+
+/// Returns the configuration file path (`~/.config/rustchat/config.toml`).
+pub fn config_file_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| fallback_home().join(".config"))
+        .join(APP_DIR_NAME)
+        .join("config.toml")
+}
+
+/// Returns the persistent data directory for a profile (`~/.local/share/rustchat/profiles/<id>`).
+pub fn profile_data_dir(profile_id: &str) -> PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(|| fallback_home().join(".local").join("share"))
+        .join(APP_DIR_NAME)
+        .join("profiles")
+        .join(profile_id)
+}
+
+/// Returns the cache directory for a profile (`~/.cache/rustchat/profiles/<id>`).
+pub fn profile_cache_dir(profile_id: &str) -> PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(|| fallback_home().join(".cache"))
+        .join(APP_DIR_NAME)
+        .join("profiles")
+        .join(profile_id)
+}
+
+/// Returns the default base directory for downloads (`~/Downloads/RustChat`).
+pub fn default_download_base_dir() -> PathBuf {
+    dirs::download_dir()
+        .unwrap_or_else(|| fallback_home().join("Downloads"))
+        .join("RustChat")
+}
+
+fn fallback_home() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Generates a unique ASCII-lowercase slug ID from a profile name.
+pub fn slugify_profile_id(name: &str, existing_ids: &[String]) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+
+    let base = if slug.is_empty() {
+        "profile".to_string()
+    } else {
+        slug
+    };
+
+    if !existing_ids.iter().any(|id| id == &base) {
+        return base;
+    }
+
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if !existing_ids.iter().any(|id| id == &candidate) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+/// Sanitizes a profile name for safe use as a single directory name on Linux/POSIX.
+pub fn sanitize_folder_name(name: &str) -> String {
+    sanitize_component(name, "Default")
+}
+
+/// Returns a non-colliding file path inside `dir` for a downloaded file.
+pub fn unique_download_path(dir: &Path, suggested_filename: &str) -> PathBuf {
+    let raw_name = Path::new(suggested_filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let safe_name = sanitize_component(raw_name, "download");
+
+    let first_candidate = dir.join(&safe_name);
+    if !first_candidate.exists() {
+        return first_candidate;
+    }
+
+    let path_obj = Path::new(&safe_name);
+    let stem = path_obj
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&safe_name);
+    let ext = path_obj.extension().and_then(|s| s.to_str());
+
+    let mut index = 1usize;
+    loop {
+        let numbered = match ext {
+            Some(e) if !e.is_empty() => format!("{stem} ({index}).{e}"),
+            _ => format!("{stem} ({index})"),
+        };
+        let candidate = dir.join(numbered);
+        if !candidate.exists() {
+            return candidate;
+        }
+        index += 1;
+    }
+}
+
+fn sanitize_component(input: &str, fallback: &str) -> String {
+    let mut cleaned = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            cleaned.push('_');
+        } else {
+            cleaned.push(ch);
+        }
+    }
+
+    let trimmed = cleaned.trim_matches(|c: char| c.is_whitespace() || c == '.');
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+impl AppConfig {
+    /// Loads configuration from disk, normalizing defaults if missing or invalid.
+    pub fn load() -> Self {
+        let path = config_file_path();
+        let mut config = match fs::read_to_string(&path) {
+            Ok(contents) => match toml::from_str::<AppConfig>(&contents) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    eprintln!("Gagal membaca config di {}: {err}", path.display());
+                    Self::default()
+                }
+            },
+            Err(_) => Self::default(),
+        };
+
+        config.normalize();
+        config
+    }
+
+    /// Saves the configuration to `~/.config/rustchat/config.toml`.
+    pub fn save(&self) -> Result<(), String> {
+        let path = config_file_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Gagal membuat direktori config: {e}"))?;
+        }
+
+        let content = toml::to_string_pretty(self)
+            .map_err(|e| format!("Gagal serialisasi config: {e}"))?;
+        fs::write(&path, content).map_err(|e| format!("Gagal menulis config: {e}"))
+    }
+
+    /// Returns the resolved download directory for the given profile:
+    /// `~/Downloads/RustChat/<ProfileName>/` (or custom `download_base_dir`).
+    pub fn profile_download_dir(&self, profile_id: &str) -> PathBuf {
+        let base = self
+            .download_base_dir
+            .clone()
+            .unwrap_or_else(default_download_base_dir);
+        let folder_name = self
+            .profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .map(|p| sanitize_folder_name(&p.name))
+            .unwrap_or_else(|| sanitize_folder_name(profile_id));
+        base.join(folder_name)
+    }
+
+    /// Finds a profile by exact ID or case-insensitive name.
+    pub fn find_profile(&self, query: &str) -> Option<&Profile> {
+        let trimmed = query.trim();
+        self.profiles
+            .iter()
+            .find(|p| p.id == trimmed)
+            .or_else(|| {
+                self.profiles
+                    .iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(trimmed))
+            })
+    }
+
+    /// Adds a new profile, activates it, and persists the configuration.
+    pub fn add_profile(&mut self, name: &str) -> Result<Profile, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("Nama profil tidak boleh kosong.".to_string());
+        }
+
+        if self
+            .profiles
+            .iter()
+            .any(|p| p.name.eq_ignore_ascii_case(trimmed))
+        {
+            return Err(format!("Profil dengan nama '{trimmed}' sudah ada."));
+        }
+
+        let existing_ids: Vec<String> = self.profiles.iter().map(|p| p.id.clone()).collect();
+        let id = slugify_profile_id(trimmed, &existing_ids);
+        let profile = Profile {
+            id: id.clone(),
+            name: trimmed.to_string(),
+        };
+
+        self.profiles.push(profile.clone());
+        self.active_profile_id = id;
+        self.save()?;
+        Ok(profile)
+    }
+
+    /// Renames an existing profile and persists the configuration.
+    pub fn rename_profile(&mut self, id: &str, new_name: &str) -> Result<(), String> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err("Nama profil tidak boleh kosong.".to_string());
+        }
+
+        if self
+            .profiles
+            .iter()
+            .any(|p| p.id != id && p.name.eq_ignore_ascii_case(trimmed))
+        {
+            return Err(format!("Profil dengan nama '{trimmed}' sudah ada."));
+        }
+
+        let profile = self
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| "Profil tidak ditemukan.".to_string())?;
+        profile.name = trimmed.to_string();
+        self.save()
+    }
+
+    /// Removes a profile (if at least one remains) and persists the configuration.
+    pub fn remove_profile(&mut self, id: &str) -> Result<Profile, String> {
+        if self.profiles.len() <= 1 {
+            return Err("Minimal harus ada 1 profil.".to_string());
+        }
+
+        let pos = self
+            .profiles
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or_else(|| "Profil tidak ditemukan.".to_string())?;
+        let removed = self.profiles.remove(pos);
+
+        if self.active_profile_id == id {
+            if let Some(first) = self.profiles.first() {
+                self.active_profile_id = first.id.clone();
+            }
+        }
+
+        self.save()?;
+        Ok(removed)
+    }
+
+    /// Removes WebKit data and cache directories for a deleted profile.
+    /// Downloaded files in `~/Downloads/RustChat/<name>/` are intentionally preserved.
+    pub fn delete_profile_storage(profile_id: &str) {
+        for dir in [profile_data_dir(profile_id), profile_cache_dir(profile_id)] {
+            if dir.exists() {
+                if let Err(err) = fs::remove_dir_all(&dir) {
+                    eprintln!("Gagal menghapus direktori {}: {err}", dir.display());
+                }
+            }
+        }
+    }
+
+    fn normalize(&mut self) {
+        if self.window_width < 400 {
+            self.window_width = DEFAULT_WINDOW_WIDTH;
+        }
+        if self.window_height < 300 {
+            self.window_height = DEFAULT_WINDOW_HEIGHT;
+        }
+        if self.profiles.is_empty() {
+            self.profiles.push(Profile {
+                id: DEFAULT_PROFILE_ID.to_string(),
+                name: DEFAULT_PROFILE_NAME.to_string(),
+            });
+        }
+        if !self.profiles.iter().any(|p| p.id == self.active_profile_id) {
+            self.active_profile_id = self.profiles[0].id.clone();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock error")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("rustchat-test-{label}-{nanos}"));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn test_slugify_profile_id() {
+        assert_eq!(slugify_profile_id("Kerja", &[]), "kerja");
+        assert_eq!(slugify_profile_id("Akun Bisnis 1!", &[]), "akun-bisnis-1");
+        assert_eq!(slugify_profile_id("   ---   ", &[]), "profile");
+
+        let existing = vec!["kerja".to_string(), "kerja-2".to_string()];
+        assert_eq!(slugify_profile_id("Kerja", &existing), "kerja-3");
+    }
+
+    #[test]
+    fn test_sanitize_folder_name() {
+        assert_eq!(sanitize_folder_name("Akun Kerja"), "Akun Kerja");
+        assert_eq!(sanitize_folder_name("Kerja/Pribadi:1"), "Kerja_Pribadi_1");
+        assert_eq!(sanitize_folder_name(".."), "Default");
+        assert_eq!(sanitize_folder_name("  ...  "), "Default");
+        assert_eq!(sanitize_folder_name(".hidden."), "hidden");
+    }
+
+    #[test]
+    fn test_unique_download_path() {
+        let dir = make_temp_dir("dl");
+        let p1 = unique_download_path(&dir, "report.pdf");
+        assert_eq!(p1, dir.join("report.pdf"));
+        fs::write(&p1, b"first").expect("write p1");
+
+        let p2 = unique_download_path(&dir, "report.pdf");
+        assert_eq!(p2, dir.join("report (1).pdf"));
+        fs::write(&p2, b"second").expect("write p2");
+
+        let p3 = unique_download_path(&dir, "/tmp/nested/report.pdf");
+        assert_eq!(p3, dir.join("report (2).pdf"));
+
+        let no_ext = unique_download_path(&dir, "README");
+        assert_eq!(no_ext, dir.join("README"));
+        fs::write(&no_ext, b"readme").expect("write readme");
+        let no_ext_2 = unique_download_path(&dir, "README");
+        assert_eq!(no_ext_2, dir.join("README (1)"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_profile_download_dir_uses_sanitized_name() {
+        let cfg = AppConfig {
+            download_base_dir: Some(PathBuf::from("/home/user/Downloads/RustChat")),
+            profiles: vec![
+                Profile {
+                    id: "default".to_string(),
+                    name: "Default".to_string(),
+                },
+                Profile {
+                    id: "kerja".to_string(),
+                    name: "Akun Kerja/Utama".to_string(),
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            cfg.profile_download_dir("default"),
+            PathBuf::from("/home/user/Downloads/RustChat/Default")
+        );
+        assert_eq!(
+            cfg.profile_download_dir("kerja"),
+            PathBuf::from("/home/user/Downloads/RustChat/Akun Kerja_Utama")
+        );
+    }
+
+    #[test]
+    fn test_find_profile_and_normalize() {
+        let mut cfg = AppConfig {
+            active_profile_id: "nonexistent".to_string(),
+            window_width: 10,
+            window_height: 10,
+            profiles: vec![],
+            download_base_dir: None,
+        };
+        cfg.normalize();
+
+        assert_eq!(cfg.window_width, DEFAULT_WINDOW_WIDTH);
+        assert_eq!(cfg.window_height, DEFAULT_WINDOW_HEIGHT);
+        assert_eq!(cfg.profiles.len(), 1);
+        assert_eq!(cfg.active_profile_id, "default");
+        assert!(cfg.find_profile("DEFAULT").is_some());
+        assert!(cfg.find_profile("default").is_some());
+        assert!(cfg.find_profile("missing").is_none());
+    }
+}
