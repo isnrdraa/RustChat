@@ -1,9 +1,11 @@
 mod config;
+mod i18n;
 mod ui;
 mod webview;
 
 use gio::prelude::*;
 use gtk::prelude::*;
+use i18n::Language;
 use std::process;
 
 const APP_ID: &str = "id.rustchat.App";
@@ -11,49 +13,29 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 struct CliOptions {
     initial_profile: Option<String>,
+    initial_language: Option<Language>,
     enable_devtools: bool,
     disable_dmabuf: bool,
 }
 
-fn print_help() {
-    println!(
-        "RustChat v{VERSION} - Klien WhatsApp Web ringan berbasis Rust (GTK3 + WebKit2GTK)
-
-PENGGUNAAN:
-    rustchat [OPSI]
-
-OPSI:
-    --profile <NAMA|ID>   Buka langsung profil tertentu saat startup
-    --disable-dmabuf      Nonaktifkan DMABUF renderer WebKitGTK (untuk masalah GPU/Wayland)
-    --devtools            Aktifkan WebKit Inspector / DevTools
-    -h, --help            Tampilkan pesan bantuan ini
-    -V, --version         Tampilkan versi aplikasi
-
-DIREKTORI:
-    Konfigurasi : {}
-    Data profil : ~/.local/share/rustchat/profiles/<id>/
-    Cache profil: ~/.cache/rustchat/profiles/<id>/
-    Download    : {}/<NamaProfil>/",
-        config::config_file_path().display(),
-        config::default_download_base_dir().display()
-    );
+fn default_cli_language() -> Language {
+    config::AppConfig::load().resolved_language()
 }
 
 fn parse_cli(args: &[String]) -> CliOptions {
     let mut opts = CliOptions {
         initial_profile: None,
+        initial_language: None,
         enable_devtools: false,
         disable_dmabuf: false,
     };
+    let mut help_requested = false;
 
     let mut i = 1;
     while i < args.len() {
         let arg = &args[i];
         match arg.as_str() {
-            "-h" | "--help" => {
-                print_help();
-                process::exit(0);
-            }
+            "-h" | "--help" => help_requested = true,
             "-V" | "--version" => {
                 println!("rustchat {VERSION}");
                 process::exit(0);
@@ -63,7 +45,8 @@ fn parse_cli(args: &[String]) -> CliOptions {
             "--profile" => {
                 i += 1;
                 if i >= args.len() {
-                    eprintln!("Opsi --profile membutuhkan nilai <NAMA|ID>.");
+                    let lang = opts.initial_language.unwrap_or_else(default_cli_language);
+                    eprintln!("{}", lang.cli_missing_value("--profile"));
                     process::exit(2);
                 }
                 opts.initial_profile = Some(args[i].clone());
@@ -71,17 +54,64 @@ fn parse_cli(args: &[String]) -> CliOptions {
             _ if arg.starts_with("--profile=") => {
                 let value = arg.trim_start_matches("--profile=");
                 if value.is_empty() {
-                    eprintln!("Opsi --profile= membutuhkan nilai <NAMA|ID>.");
+                    let lang = opts.initial_language.unwrap_or_else(default_cli_language);
+                    eprintln!("{}", lang.cli_missing_value("--profile="));
                     process::exit(2);
                 }
                 opts.initial_profile = Some(value.to_string());
             }
+            "--lang" => {
+                i += 1;
+                if i >= args.len() {
+                    let lang = opts.initial_language.unwrap_or_else(default_cli_language);
+                    eprintln!("{}", lang.cli_missing_value("--lang"));
+                    process::exit(2);
+                }
+                match Language::from_str_code(&args[i]) {
+                    Some(parsed) => opts.initial_language = Some(parsed),
+                    None => {
+                        let lang = opts.initial_language.unwrap_or_else(default_cli_language);
+                        eprintln!("{}", lang.cli_invalid_lang(&args[i]));
+                        process::exit(2);
+                    }
+                }
+            }
+            _ if arg.starts_with("--lang=") => {
+                let value = arg.trim_start_matches("--lang=");
+                if value.is_empty() {
+                    let lang = opts.initial_language.unwrap_or_else(default_cli_language);
+                    eprintln!("{}", lang.cli_missing_value("--lang="));
+                    process::exit(2);
+                }
+                match Language::from_str_code(value) {
+                    Some(parsed) => opts.initial_language = Some(parsed),
+                    None => {
+                        let lang = opts.initial_language.unwrap_or_else(default_cli_language);
+                        eprintln!("{}", lang.cli_invalid_lang(value));
+                        process::exit(2);
+                    }
+                }
+            }
             unknown => {
-                eprintln!("Opsi tidak dikenal: {unknown}\nJalankan 'rustchat --help' untuk bantuan.");
+                let lang = opts.initial_language.unwrap_or_else(default_cli_language);
+                eprintln!("{}", lang.cli_unknown_option(unknown));
                 process::exit(2);
             }
         }
         i += 1;
+    }
+
+    if help_requested {
+        let lang = opts.initial_language.unwrap_or_else(default_cli_language);
+        println!(
+            "{}",
+            lang.cli_help(
+                VERSION,
+                &config::config_file_path(),
+                &config::default_download_base_dir()
+            )
+        );
+        process::exit(0);
     }
 
     opts
@@ -97,6 +127,7 @@ fn main() -> glib::ExitCode {
 
     let app = gtk::Application::new(Some(APP_ID), gio::ApplicationFlags::FLAGS_NONE);
     let initial_profile = opts.initial_profile;
+    let initial_language = opts.initial_language;
     let enable_devtools = opts.enable_devtools;
 
     app.connect_activate(move |app| {
@@ -104,7 +135,7 @@ fn main() -> glib::ExitCode {
             win.present();
             return;
         }
-        let win = ui::build_ui(app, initial_profile.clone(), enable_devtools);
+        let win = ui::build_ui(app, initial_profile.clone(), initial_language, enable_devtools);
         win.show_all();
     });
 

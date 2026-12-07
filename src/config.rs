@@ -1,6 +1,29 @@
+use crate::i18n::Language;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Typed configuration and profile-management errors supporting localization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    EmptyProfileName,
+    DuplicateProfileName(String),
+    ProfileNotFound,
+    CannotDeleteLastProfile,
+    SaveFailed(String),
+}
+
+impl ConfigError {
+    pub fn localized(&self, lang: Language) -> String {
+        match self {
+            Self::EmptyProfileName => lang.err_empty_profile_name().to_string(),
+            Self::DuplicateProfileName(name) => lang.err_duplicate_profile(name),
+            Self::ProfileNotFound => lang.err_profile_not_found().to_string(),
+            Self::CannotDeleteLastProfile => lang.err_min_one_profile().to_string(),
+            Self::SaveFailed(detail) => lang.err_config_save(detail),
+        }
+    }
+}
 
 const APP_DIR_NAME: &str = "rustchat";
 const DEFAULT_PROFILE_ID: &str = "default";
@@ -20,6 +43,7 @@ pub struct Profile {
 #[serde(default)]
 pub struct AppConfig {
     pub active_profile_id: String,
+    pub language: Option<Language>,
     pub download_base_dir: Option<PathBuf>,
     pub window_width: i32,
     pub window_height: i32,
@@ -30,6 +54,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             active_profile_id: DEFAULT_PROFILE_ID.to_string(),
+            language: None,
             download_base_dir: None,
             window_width: DEFAULT_WINDOW_WIDTH,
             window_height: DEFAULT_WINDOW_HEIGHT,
@@ -193,17 +218,21 @@ impl AppConfig {
         config
     }
 
+    /// Returns the configured UI language, or falls back to the system locale.
+    pub fn resolved_language(&self) -> Language {
+        self.language.unwrap_or_else(Language::detect_system)
+    }
+
     /// Saves the configuration to `~/.config/rustchat/config.toml`.
-    pub fn save(&self) -> Result<(), String> {
+    pub fn save(&self) -> Result<(), ConfigError> {
         let path = config_file_path();
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Gagal membuat direktori config: {e}"))?;
+            fs::create_dir_all(parent).map_err(|e| ConfigError::SaveFailed(e.to_string()))?;
         }
 
         let content = toml::to_string_pretty(self)
-            .map_err(|e| format!("Gagal serialisasi config: {e}"))?;
-        fs::write(&path, content).map_err(|e| format!("Gagal menulis config: {e}"))
+            .map_err(|e| ConfigError::SaveFailed(e.to_string()))?;
+        fs::write(&path, content).map_err(|e| ConfigError::SaveFailed(e.to_string()))
     }
 
     /// Returns the resolved download directory for the given profile:
@@ -236,10 +265,10 @@ impl AppConfig {
     }
 
     /// Adds a new profile, activates it, and persists the configuration.
-    pub fn add_profile(&mut self, name: &str) -> Result<Profile, String> {
+    pub fn add_profile(&mut self, name: &str) -> Result<Profile, ConfigError> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
-            return Err("Nama profil tidak boleh kosong.".to_string());
+            return Err(ConfigError::EmptyProfileName);
         }
 
         if self
@@ -247,7 +276,7 @@ impl AppConfig {
             .iter()
             .any(|p| p.name.eq_ignore_ascii_case(trimmed))
         {
-            return Err(format!("Profil dengan nama '{trimmed}' sudah ada."));
+            return Err(ConfigError::DuplicateProfileName(trimmed.to_string()));
         }
 
         let existing_ids: Vec<String> = self.profiles.iter().map(|p| p.id.clone()).collect();
@@ -264,10 +293,10 @@ impl AppConfig {
     }
 
     /// Renames an existing profile and persists the configuration.
-    pub fn rename_profile(&mut self, id: &str, new_name: &str) -> Result<(), String> {
+    pub fn rename_profile(&mut self, id: &str, new_name: &str) -> Result<(), ConfigError> {
         let trimmed = new_name.trim();
         if trimmed.is_empty() {
-            return Err("Nama profil tidak boleh kosong.".to_string());
+            return Err(ConfigError::EmptyProfileName);
         }
 
         if self
@@ -275,29 +304,29 @@ impl AppConfig {
             .iter()
             .any(|p| p.id != id && p.name.eq_ignore_ascii_case(trimmed))
         {
-            return Err(format!("Profil dengan nama '{trimmed}' sudah ada."));
+            return Err(ConfigError::DuplicateProfileName(trimmed.to_string()));
         }
 
         let profile = self
             .profiles
             .iter_mut()
             .find(|p| p.id == id)
-            .ok_or_else(|| "Profil tidak ditemukan.".to_string())?;
+            .ok_or(ConfigError::ProfileNotFound)?;
         profile.name = trimmed.to_string();
         self.save()
     }
 
     /// Removes a profile (if at least one remains) and persists the configuration.
-    pub fn remove_profile(&mut self, id: &str) -> Result<Profile, String> {
+    pub fn remove_profile(&mut self, id: &str) -> Result<Profile, ConfigError> {
         if self.profiles.len() <= 1 {
-            return Err("Minimal harus ada 1 profil.".to_string());
+            return Err(ConfigError::CannotDeleteLastProfile);
         }
 
         let pos = self
             .profiles
             .iter()
             .position(|p| p.id == id)
-            .ok_or_else(|| "Profil tidak ditemukan.".to_string())?;
+            .ok_or(ConfigError::ProfileNotFound)?;
         let removed = self.profiles.remove(pos);
 
         if self.active_profile_id == id {
@@ -429,6 +458,7 @@ mod tests {
     fn test_find_profile_and_normalize() {
         let mut cfg = AppConfig {
             active_profile_id: "nonexistent".to_string(),
+            language: None,
             window_width: 10,
             window_height: 10,
             profiles: vec![],
@@ -443,5 +473,42 @@ mod tests {
         assert!(cfg.find_profile("DEFAULT").is_some());
         assert!(cfg.find_profile("default").is_some());
         assert!(cfg.find_profile("missing").is_none());
+    }
+
+    #[test]
+    fn test_language_toml_roundtrip_and_localized_errors() {
+        let cfg_id = AppConfig {
+            language: Some(Language::Id),
+            ..Default::default()
+        };
+        let toml_id = toml::to_string_pretty(&cfg_id).expect("serialize id");
+        assert!(toml_id.contains("language = \"id\""));
+        let parsed_id: AppConfig = toml::from_str(&toml_id).expect("deserialize id");
+        assert_eq!(parsed_id.language, Some(Language::Id));
+
+        let cfg_en = AppConfig {
+            language: Some(Language::En),
+            ..Default::default()
+        };
+        let toml_en = toml::to_string_pretty(&cfg_en).expect("serialize en");
+        assert!(toml_en.contains("language = \"en\""));
+        let parsed_en: AppConfig = toml::from_str(&toml_en).expect("deserialize en");
+        assert_eq!(parsed_en.language, Some(Language::En));
+
+        let legacy_toml = r#"
+active_profile_id = "default"
+window_width = 1200
+window_height = 800
+[[profiles]]
+id = "default"
+name = "Default"
+"#;
+        let parsed_legacy: AppConfig = toml::from_str(legacy_toml).expect("deserialize legacy");
+        assert_eq!(parsed_legacy.language, None);
+
+        let err = ConfigError::DuplicateProfileName("Work".to_string());
+        assert_ne!(err.localized(Language::En), err.localized(Language::Id));
+        assert!(err.localized(Language::En).contains("Work"));
+        assert!(err.localized(Language::Id).contains("Work"));
     }
 }

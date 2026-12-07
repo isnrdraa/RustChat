@@ -1,4 +1,5 @@
 use crate::config::AppConfig;
+use crate::i18n::Language;
 use crate::webview::{create_profile_webview, open_directory};
 use gdk::prelude::*;
 use gtk::prelude::*;
@@ -7,6 +8,21 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use webkit2gtk::{WebView, WebViewExt};
+
+#[derive(Clone)]
+struct TranslatableWidgets {
+    add_btn: gtk::Button,
+    reload_btn: gtk::Button,
+    downloads_btn: gtk::Button,
+    menu_btn: gtk::MenuButton,
+    rename_item: gtk::ModelButton,
+    remove_item: gtk::ModelButton,
+    zoom_in_item: gtk::ModelButton,
+    zoom_out_item: gtk::ModelButton,
+    zoom_reset_item: gtk::ModelButton,
+    lang_item: gtk::ModelButton,
+    open_folder_btn: Option<gtk::Button>,
+}
 
 struct UiState {
     window: gtk::ApplicationWindow,
@@ -20,6 +36,7 @@ struct UiState {
     info_label: gtk::Label,
     info_generation: u64,
     last_download_dir: Rc<RefCell<Option<PathBuf>>>,
+    widgets: TranslatableWidgets,
     updating_buttons: bool,
     enable_devtools: bool,
 }
@@ -28,14 +45,20 @@ struct UiState {
 pub fn build_ui(
     app: &gtk::Application,
     initial_profile: Option<String>,
+    initial_language: Option<Language>,
     enable_devtools: bool,
 ) -> gtk::ApplicationWindow {
     let mut cfg = AppConfig::load();
+    if let Some(lang) = initial_language {
+        cfg.language = Some(lang);
+    }
+    let startup_lang = cfg.resolved_language();
+
     if let Some(ref query) = initial_profile {
         if let Some(profile) = cfg.find_profile(query) {
             cfg.active_profile_id = profile.id.clone();
         } else {
-            eprintln!("Profil '{query}' tidak ditemukan; memakai profil aktif tersimpan.");
+            eprintln!("{}", startup_lang.warn_profile_not_found(query));
         }
     }
 
@@ -53,7 +76,6 @@ pub fn build_ui(
     let left_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let profile_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     let add_btn = gtk::Button::from_icon_name(Some("list-add-symbolic"), gtk::IconSize::Button);
-    add_btn.set_tooltip_text(Some("Tambah Profil Baru"));
 
     left_box.pack_start(&profile_bar, false, false, 0);
     left_box.pack_start(&add_btn, false, false, 0);
@@ -61,16 +83,12 @@ pub fn build_ui(
 
     let reload_btn =
         gtk::Button::from_icon_name(Some("view-refresh-symbolic"), gtk::IconSize::Button);
-    reload_btn.set_tooltip_text(Some("Muat Ulang (Ctrl+R)"));
-
     let downloads_btn =
         gtk::Button::from_icon_name(Some("folder-download-symbolic"), gtk::IconSize::Button);
-    downloads_btn.set_tooltip_text(Some("Buka Folder Download Profil"));
 
     let menu_btn = gtk::MenuButton::new();
     let menu_icon = gtk::Image::from_icon_name(Some("open-menu-symbolic"), gtk::IconSize::Button);
     menu_btn.set_image(Some(&menu_icon));
-    menu_btn.set_tooltip_text(Some("Menu Profil & Tampilan"));
 
     let popover = gtk::Popover::new(Some(&menu_btn));
     let popover_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -79,19 +97,23 @@ pub fn build_ui(
     popover_box.set_margin_start(6);
     popover_box.set_margin_end(6);
 
-    let rename_item = make_menu_button("Ganti Nama Profil...");
-    let remove_item = make_menu_button("Hapus Profil...");
-    let sep = gtk::Separator::new(gtk::Orientation::Horizontal);
-    let zoom_in_item = make_menu_button("Zoom In (Ctrl++)");
-    let zoom_out_item = make_menu_button("Zoom Out (Ctrl+-)");
-    let zoom_reset_item = make_menu_button("Reset Zoom (Ctrl+0)");
+    let rename_item = gtk::ModelButton::new();
+    let remove_item = gtk::ModelButton::new();
+    let sep1 = gtk::Separator::new(gtk::Orientation::Horizontal);
+    let zoom_in_item = gtk::ModelButton::new();
+    let zoom_out_item = gtk::ModelButton::new();
+    let zoom_reset_item = gtk::ModelButton::new();
+    let sep2 = gtk::Separator::new(gtk::Orientation::Horizontal);
+    let lang_item = gtk::ModelButton::new();
 
     popover_box.pack_start(&rename_item, false, false, 0);
     popover_box.pack_start(&remove_item, false, false, 0);
-    popover_box.pack_start(&sep, false, false, 4);
+    popover_box.pack_start(&sep1, false, false, 4);
     popover_box.pack_start(&zoom_in_item, false, false, 0);
     popover_box.pack_start(&zoom_out_item, false, false, 0);
     popover_box.pack_start(&zoom_reset_item, false, false, 0);
+    popover_box.pack_start(&sep2, false, false, 4);
+    popover_box.pack_start(&lang_item, false, false, 0);
     popover_box.show_all();
     popover.add(&popover_box);
     menu_btn.set_popover(Some(&popover));
@@ -113,8 +135,10 @@ pub fn build_ui(
     info_label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
     info_label.show();
     info_bar.content_area().add(&info_label);
-    if let Some(open_folder_btn) = info_bar.add_button("Buka Folder", gtk::ResponseType::Apply) {
-        open_folder_btn.show();
+    let open_folder_btn = info_bar.add_button("", gtk::ResponseType::Apply);
+    if let Some(ref btn) = open_folder_btn {
+        btn.set_no_show_all(true);
+        btn.show();
     }
 
     let main_vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -123,6 +147,20 @@ pub fn build_ui(
     window.add(&main_vbox);
 
     let active_id = cfg.active_profile_id.clone();
+    let widgets = TranslatableWidgets {
+        add_btn: add_btn.clone(),
+        reload_btn: reload_btn.clone(),
+        downloads_btn: downloads_btn.clone(),
+        menu_btn: menu_btn.clone(),
+        rename_item: rename_item.clone(),
+        remove_item: remove_item.clone(),
+        zoom_in_item: zoom_in_item.clone(),
+        zoom_out_item: zoom_out_item.clone(),
+        zoom_reset_item: zoom_reset_item.clone(),
+        lang_item: lang_item.clone(),
+        open_folder_btn,
+    };
+
     let state = Rc::new(RefCell::new(UiState {
         window: window.clone(),
         config: Rc::new(RefCell::new(cfg)),
@@ -135,10 +173,12 @@ pub fn build_ui(
         info_label,
         info_generation: 0,
         last_download_dir: Rc::new(RefCell::new(None)),
+        widgets,
         updating_buttons: false,
         enable_devtools,
     }));
 
+    apply_language(&state);
     rebuild_profile_bar(&state);
     select_profile(&state, &active_id);
 
@@ -211,6 +251,26 @@ pub fn build_ui(
 
     {
         let state = Rc::clone(&state);
+        let popover = popover.clone();
+        lang_item.connect_clicked(move |_| {
+            popover.popdown();
+            let next_lang = {
+                let st = state.borrow();
+                let mut cfg = st.config.borrow_mut();
+                let next = cfg.resolved_language().toggle();
+                cfg.language = Some(next);
+                if let Err(err) = cfg.save() {
+                    eprintln!("{}", err.localized(next));
+                }
+                next
+            };
+            apply_language(&state);
+            show_info_banner(&state, next_lang.banner_language_switched(), None);
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
         info_bar.connect_response(move |bar, resp| {
             if resp == gtk::ResponseType::Apply {
                 let maybe_dir = state.borrow().last_download_dir.borrow().clone();
@@ -234,12 +294,15 @@ pub fn build_ui(
         let state = Rc::clone(&state);
         window.connect_delete_event(move |win, _| {
             let (width, height) = win.size();
-            let st = state.borrow();
-            let mut cfg = st.config.borrow_mut();
-            cfg.window_width = width;
-            cfg.window_height = height;
-            if let Err(err) = cfg.save() {
-                eprintln!("Gagal menyimpan ukuran jendela: {err}");
+            let (lang, save_res) = {
+                let st = state.borrow();
+                let mut cfg = st.config.borrow_mut();
+                cfg.window_width = width;
+                cfg.window_height = height;
+                (cfg.resolved_language(), cfg.save())
+            };
+            if let Err(err) = save_res {
+                eprintln!("{}", err.localized(lang));
             }
             glib::Propagation::Proceed
         });
@@ -248,10 +311,34 @@ pub fn build_ui(
     window
 }
 
-fn make_menu_button(label: &str) -> gtk::ModelButton {
-    let btn = gtk::ModelButton::new();
-    btn.set_label(label);
-    btn
+fn apply_language(state: &Rc<RefCell<UiState>>) {
+    let (lang, widgets) = {
+        let st = state.borrow();
+        let lang = st.config.borrow().resolved_language();
+        (lang, st.widgets.clone())
+    };
+
+    widgets
+        .add_btn
+        .set_tooltip_text(Some(lang.tooltip_add_profile()));
+    widgets
+        .reload_btn
+        .set_tooltip_text(Some(lang.tooltip_reload()));
+    widgets
+        .downloads_btn
+        .set_tooltip_text(Some(lang.tooltip_open_downloads()));
+    widgets.menu_btn.set_tooltip_text(Some(lang.tooltip_menu()));
+
+    widgets.rename_item.set_label(lang.menu_rename_profile());
+    widgets.remove_item.set_label(lang.menu_remove_profile());
+    widgets.zoom_in_item.set_label(lang.menu_zoom_in());
+    widgets.zoom_out_item.set_label(lang.menu_zoom_out());
+    widgets.zoom_reset_item.set_label(lang.menu_zoom_reset());
+    widgets.lang_item.set_label(lang.menu_toggle_language());
+
+    if let Some(ref btn) = widgets.open_folder_btn {
+        btn.set_label(lang.btn_open_folder());
+    }
 }
 
 fn rebuild_profile_bar(state: &Rc<RefCell<UiState>>) {
@@ -365,8 +452,9 @@ fn select_profile(state: &Rc<RefCell<UiState>>, profile_id: &str) {
             let mut cfg = st.config.borrow_mut();
             if cfg.active_profile_id != profile_id {
                 cfg.active_profile_id = profile_id.to_string();
+                let lang = cfg.resolved_language();
                 if let Err(err) = cfg.save() {
-                    eprintln!("Gagal menyimpan profil aktif: {err}");
+                    eprintln!("{}", err.localized(lang));
                 }
             }
         }
@@ -409,14 +497,28 @@ fn refresh_profile_labels_and_title(state: &Rc<RefCell<UiState>>) {
 }
 
 fn show_info_banner(state: &Rc<RefCell<UiState>>, message: &str, dir: Option<PathBuf>) {
-    let (info_bar, generation) = {
+    let (info_bar, generation, open_folder_btn, has_dir) = {
         let mut st = state.borrow_mut();
         st.info_generation = st.info_generation.wrapping_add(1);
+        let has_dir = dir.is_some();
         *st.last_download_dir.borrow_mut() = dir;
         st.info_label.set_text(message);
-        st.info_bar.show();
-        (st.info_bar.clone(), st.info_generation)
+        (
+            st.info_bar.clone(),
+            st.info_generation,
+            st.widgets.open_folder_btn.clone(),
+            has_dir,
+        )
     };
+
+    if let Some(btn) = open_folder_btn {
+        if has_dir {
+            btn.show();
+        } else {
+            btn.hide();
+        }
+    }
+    info_bar.show();
 
     let state_clone = Rc::clone(state);
     glib::timeout_add_seconds_local_once(5, move || {
@@ -523,13 +625,18 @@ fn handle_key_press(
 }
 
 fn show_add_profile_dialog(state: &Rc<RefCell<UiState>>) {
-    let parent = state.borrow().window.clone();
+    let (parent, lang) = {
+        let st = state.borrow();
+        let lang = st.config.borrow().resolved_language();
+        (st.window.clone(), lang)
+    };
     let Some(name) = prompt_profile_name(
         &parent,
-        "Tambah Profil Baru",
-        "Nama profil (misal: Kerja, Pribadi, Bisnis):",
+        lang,
+        lang.dialog_add_title(),
+        lang.dialog_add_prompt(),
         "",
-        "Tambah",
+        lang.dialog_add_confirm(),
     ) else {
         return;
     };
@@ -540,12 +647,12 @@ fn show_add_profile_dialog(state: &Rc<RefCell<UiState>>) {
             rebuild_profile_bar(state);
             select_profile(state, &profile.id);
         }
-        Err(err) => show_error_dialog(&parent, &err),
+        Err(err) => show_error_dialog(&parent, &err.localized(lang)),
     }
 }
 
 fn show_rename_profile_dialog(state: &Rc<RefCell<UiState>>) {
-    let (parent, active_id, current_name) = {
+    let (parent, active_id, current_name, lang) = {
         let st = state.borrow();
         let cfg = st.config.borrow();
         let id = cfg.active_profile_id.clone();
@@ -555,15 +662,16 @@ fn show_rename_profile_dialog(state: &Rc<RefCell<UiState>>) {
             .find(|p| p.id == id)
             .map(|p| p.name.clone())
             .unwrap_or_default();
-        (st.window.clone(), id, name)
+        (st.window.clone(), id, name, cfg.resolved_language())
     };
 
     let Some(new_name) = prompt_profile_name(
         &parent,
-        "Ganti Nama Profil",
-        "Masukkan nama baru untuk profil ini:",
+        lang,
+        lang.dialog_rename_title(),
+        lang.dialog_rename_prompt(),
         &current_name,
-        "Simpan",
+        lang.dialog_rename_confirm(),
     ) else {
         return;
     };
@@ -575,12 +683,12 @@ fn show_rename_profile_dialog(state: &Rc<RefCell<UiState>>) {
         .rename_profile(&active_id, &new_name);
     match result {
         Ok(()) => refresh_profile_labels_and_title(state),
-        Err(err) => show_error_dialog(&parent, &err),
+        Err(err) => show_error_dialog(&parent, &err.localized(lang)),
     }
 }
 
 fn show_remove_profile_dialog(state: &Rc<RefCell<UiState>>) {
-    let (parent, active_id, active_name, profile_count, download_dir) = {
+    let (parent, active_id, active_name, profile_count, download_dir, lang) = {
         let st = state.borrow();
         let cfg = st.config.borrow();
         let id = cfg.active_profile_id.clone();
@@ -591,11 +699,18 @@ fn show_remove_profile_dialog(state: &Rc<RefCell<UiState>>) {
             .map(|p| p.name.clone())
             .unwrap_or_else(|| id.clone());
         let dl_dir = cfg.profile_download_dir(&id);
-        (st.window.clone(), id, name, cfg.profiles.len(), dl_dir)
+        (
+            st.window.clone(),
+            id,
+            name,
+            cfg.profiles.len(),
+            dl_dir,
+            cfg.resolved_language(),
+        )
     };
 
     if profile_count <= 1 {
-        show_error_dialog(&parent, "Minimal harus ada 1 profil aktif.");
+        show_error_dialog(&parent, lang.err_min_one_profile());
         return;
     }
 
@@ -604,14 +719,11 @@ fn show_remove_profile_dialog(state: &Rc<RefCell<UiState>>) {
         gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
         gtk::MessageType::Warning,
         gtk::ButtonsType::None,
-        &format!("Hapus profil \"{active_name}\"?"),
+        &lang.dialog_remove_title(&active_name),
     );
-    dialog.set_secondary_text(Some(&format!(
-        "Sesi login WhatsApp dan cache untuk profil ini akan dihapus.\nFile yang sudah didownload di {} tetap aman dan tidak ikut dihapus.",
-        download_dir.display()
-    )));
-    dialog.add_button("Batal", gtk::ResponseType::Cancel);
-    dialog.add_button("Hapus Profil", gtk::ResponseType::Accept);
+    dialog.set_secondary_text(Some(&lang.dialog_remove_body(&download_dir)));
+    dialog.add_button(lang.dialog_cancel(), gtk::ResponseType::Cancel);
+    dialog.add_button(lang.dialog_remove_confirm(), gtk::ResponseType::Accept);
 
     let response = dialog.run();
     dialog.close();
@@ -639,12 +751,13 @@ fn show_remove_profile_dialog(state: &Rc<RefCell<UiState>>) {
             rebuild_profile_bar(state);
             select_profile(state, &next_active_id);
         }
-        Err(err) => show_error_dialog(&parent, &err),
+        Err(err) => show_error_dialog(&parent, &err.localized(lang)),
     }
 }
 
 fn prompt_profile_name(
     parent: &gtk::ApplicationWindow,
+    lang: Language,
     title: &str,
     prompt: &str,
     initial_text: &str,
@@ -655,7 +768,7 @@ fn prompt_profile_name(
         Some(parent),
         gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
         &[
-            ("Batal", gtk::ResponseType::Cancel),
+            (lang.dialog_cancel(), gtk::ResponseType::Cancel),
             (confirm_label, gtk::ResponseType::Ok),
         ],
     );

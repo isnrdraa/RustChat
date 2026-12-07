@@ -1,0 +1,390 @@
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// Supported UI and CLI languages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Language {
+    #[serde(rename = "en")]
+    En,
+    #[serde(rename = "id")]
+    Id,
+}
+
+impl Language {
+    /// Parses a language code or name (e.g. `"en"`, `"id"`, `"id_ID"`, `"english"`, `"indo"`).
+    pub fn from_str_code(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "en" | "en-us" | "en_us" | "en-gb" | "en_gb" | "english" => Some(Self::En),
+            "id" | "id-id" | "id_id" | "indonesian" | "indo" | "bahasa" => Some(Self::Id),
+            _ => None,
+        }
+    }
+
+    /// Detects the default language from POSIX locale environment variables (`LC_ALL`, `LC_MESSAGES`, `LANG`).
+    pub fn detect_system() -> Self {
+        for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(val) = std::env::var(var) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    if trimmed.to_ascii_lowercase().starts_with("id") {
+                        return Self::Id;
+                    }
+                    return Self::En;
+                }
+            }
+        }
+        Self::En
+    }
+
+    /// Switches between English and Indonesian.
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::En => Self::Id,
+            Self::Id => Self::En,
+        }
+    }
+
+    pub fn tooltip_add_profile(self) -> &'static str {
+        match self {
+            Self::En => "Add New Profile",
+            Self::Id => "Tambah Profil Baru",
+        }
+    }
+
+    pub fn tooltip_reload(self) -> &'static str {
+        match self {
+            Self::En => "Reload (Ctrl+R)",
+            Self::Id => "Muat Ulang (Ctrl+R)",
+        }
+    }
+
+    pub fn tooltip_open_downloads(self) -> &'static str {
+        match self {
+            Self::En => "Open Profile Downloads Folder",
+            Self::Id => "Buka Folder Download Profil",
+        }
+    }
+
+    pub fn tooltip_menu(self) -> &'static str {
+        match self {
+            Self::En => "Profile & View Menu",
+            Self::Id => "Menu Profil & Tampilan",
+        }
+    }
+
+    pub fn menu_rename_profile(self) -> &'static str {
+        match self {
+            Self::En => "Rename Profile...",
+            Self::Id => "Ganti Nama Profil...",
+        }
+    }
+
+    pub fn menu_remove_profile(self) -> &'static str {
+        match self {
+            Self::En => "Delete Profile...",
+            Self::Id => "Hapus Profil...",
+        }
+    }
+
+    pub fn menu_zoom_in(self) -> &'static str {
+        match self {
+            Self::En => "Zoom In (Ctrl++)",
+            Self::Id => "Perbesar (Ctrl++)",
+        }
+    }
+
+    pub fn menu_zoom_out(self) -> &'static str {
+        match self {
+            Self::En => "Zoom Out (Ctrl+-)",
+            Self::Id => "Perkecil (Ctrl+-)",
+        }
+    }
+
+    pub fn menu_zoom_reset(self) -> &'static str {
+        match self {
+            Self::En => "Reset Zoom (Ctrl+0)",
+            Self::Id => "Reset Zoom (Ctrl+0)",
+        }
+    }
+
+    pub fn menu_toggle_language(self) -> &'static str {
+        match self {
+            Self::En => "Language: English (Switch to Bahasa Indonesia)",
+            Self::Id => "Bahasa: Indonesia (Ganti ke English)",
+        }
+    }
+
+    pub fn btn_open_folder(self) -> &'static str {
+        match self {
+            Self::En => "Open Folder",
+            Self::Id => "Buka Folder",
+        }
+    }
+
+    pub fn banner_language_switched(self) -> &'static str {
+        match self {
+            Self::En => "Language switched to English.",
+            Self::Id => "Bahasa diubah ke Bahasa Indonesia.",
+        }
+    }
+
+    pub fn dialog_cancel(self) -> &'static str {
+        match self {
+            Self::En => "Cancel",
+            Self::Id => "Batal",
+        }
+    }
+
+    pub fn dialog_add_title(self) -> &'static str {
+        match self {
+            Self::En => "Add New Profile",
+            Self::Id => "Tambah Profil Baru",
+        }
+    }
+
+    pub fn dialog_add_prompt(self) -> &'static str {
+        match self {
+            Self::En => "Profile name (e.g. Work, Personal, Business):",
+            Self::Id => "Nama profil (misal: Kerja, Pribadi, Bisnis):",
+        }
+    }
+
+    pub fn dialog_add_confirm(self) -> &'static str {
+        match self {
+            Self::En => "Add",
+            Self::Id => "Tambah",
+        }
+    }
+
+    pub fn dialog_rename_title(self) -> &'static str {
+        match self {
+            Self::En => "Rename Profile",
+            Self::Id => "Ganti Nama Profil",
+        }
+    }
+
+    pub fn dialog_rename_prompt(self) -> &'static str {
+        match self {
+            Self::En => "Enter a new name for this profile:",
+            Self::Id => "Masukkan nama baru untuk profil ini:",
+        }
+    }
+
+    pub fn dialog_rename_confirm(self) -> &'static str {
+        match self {
+            Self::En => "Save",
+            Self::Id => "Simpan",
+        }
+    }
+
+    pub fn dialog_remove_title(self, name: &str) -> String {
+        match self {
+            Self::En => format!("Delete profile \"{name}\"?"),
+            Self::Id => format!("Hapus profil \"{name}\"?"),
+        }
+    }
+
+    pub fn dialog_remove_body(self, dl_dir: &Path) -> String {
+        match self {
+            Self::En => format!(
+                "WhatsApp login session and cache for this profile will be deleted.\nDownloaded files in {} will remain safe and untouched.",
+                dl_dir.display()
+            ),
+            Self::Id => format!(
+                "Sesi login WhatsApp dan cache untuk profil ini akan dihapus.\nFile yang sudah didownload di {} tetap aman dan tidak ikut dihapus.",
+                dl_dir.display()
+            ),
+        }
+    }
+
+    pub fn dialog_remove_confirm(self) -> &'static str {
+        match self {
+            Self::En => "Delete Profile",
+            Self::Id => "Hapus Profil",
+        }
+    }
+
+    pub fn err_empty_profile_name(self) -> &'static str {
+        match self {
+            Self::En => "Profile name cannot be empty.",
+            Self::Id => "Nama profil tidak boleh kosong.",
+        }
+    }
+
+    pub fn err_duplicate_profile(self, name: &str) -> String {
+        match self {
+            Self::En => format!("A profile named '{name}' already exists."),
+            Self::Id => format!("Profil dengan nama '{name}' sudah ada."),
+        }
+    }
+
+    pub fn err_profile_not_found(self) -> &'static str {
+        match self {
+            Self::En => "Profile not found.",
+            Self::Id => "Profil tidak ditemukan.",
+        }
+    }
+
+    pub fn err_min_one_profile(self) -> &'static str {
+        match self {
+            Self::En => "At least 1 profile must remain.",
+            Self::Id => "Minimal harus ada 1 profil aktif.",
+        }
+    }
+
+    pub fn err_config_save(self, detail: &str) -> String {
+        match self {
+            Self::En => format!("Failed to save configuration: {detail}"),
+            Self::Id => format!("Gagal menyimpan konfigurasi: {detail}"),
+        }
+    }
+
+    pub fn notif_new_message(self) -> &'static str {
+        match self {
+            Self::En => "New Message",
+            Self::Id => "Pesan Baru",
+        }
+    }
+
+    pub fn download_saved(self, path: &Path) -> String {
+        match self {
+            Self::En => format!("Saved: {}", path.display()),
+            Self::Id => format!("Tersimpan: {}", path.display()),
+        }
+    }
+
+    pub fn download_finished_in(self, dir: &Path) -> String {
+        match self {
+            Self::En => format!("Download finished in {}", dir.display()),
+            Self::Id => format!("Download selesai di {}", dir.display()),
+        }
+    }
+
+    pub fn download_failed(self, err: &str) -> String {
+        match self {
+            Self::En => format!("Download failed: {err}"),
+            Self::Id => format!("Download gagal: {err}"),
+        }
+    }
+
+    pub fn cli_help(self, version: &str, config_path: &Path, download_base: &Path) -> String {
+        match self {
+            Self::En => format!(
+                "RustChat v{version} - Lightweight Rust WhatsApp Web client (GTK3 + WebKit2GTK)
+
+USAGE:
+    rustchat [OPTIONS]
+
+OPTIONS:
+    --profile <NAME|ID>   Launch directly into the specified profile
+    --lang <en|id>        Set UI language (English or Bahasa Indonesia)
+    --disable-dmabuf      Disable WebKitGTK DMABUF renderer (for GPU/Wayland issues)
+    --devtools            Enable WebKit Inspector / DevTools
+    -h, --help            Show this help message
+    -V, --version         Show application version
+
+DIRECTORIES:
+    Config       : {}
+    Profile data : ~/.local/share/rustchat/profiles/<id>/
+    Profile cache: ~/.cache/rustchat/profiles/<id>/
+    Downloads    : {}/<ProfileName>/",
+                config_path.display(),
+                download_base.display()
+            ),
+            Self::Id => format!(
+                "RustChat v{version} - Klien WhatsApp Web ringan berbasis Rust (GTK3 + WebKit2GTK)
+
+PENGGUNAAN:
+    rustchat [OPSI]
+
+OPSI:
+    --profile <NAMA|ID>   Buka langsung profil tertentu saat startup
+    --lang <en|id>        Atur bahasa antarmuka (English atau Bahasa Indonesia)
+    --disable-dmabuf      Nonaktifkan DMABUF renderer WebKitGTK (untuk masalah GPU/Wayland)
+    --devtools            Aktifkan WebKit Inspector / DevTools
+    -h, --help            Tampilkan pesan bantuan ini
+    -V, --version         Tampilkan versi aplikasi
+
+DIREKTORI:
+    Konfigurasi : {}
+    Data profil : ~/.local/share/rustchat/profiles/<id>/
+    Cache profil: ~/.cache/rustchat/profiles/<id>/
+    Download    : {}/<NamaProfil>/",
+                config_path.display(),
+                download_base.display()
+            ),
+        }
+    }
+
+    pub fn cli_missing_value(self, flag: &str) -> String {
+        match self {
+            Self::En => format!("Option {flag} requires a value."),
+            Self::Id => format!("Opsi {flag} membutuhkan nilai."),
+        }
+    }
+
+    pub fn cli_invalid_lang(self, val: &str) -> String {
+        match self {
+            Self::En => format!("Unsupported language '{val}'. Use 'en' or 'id'."),
+            Self::Id => format!("Bahasa '{val}' tidak didukung. Gunakan 'en' atau 'id'."),
+        }
+    }
+
+    pub fn cli_unknown_option(self, arg: &str) -> String {
+        match self {
+            Self::En => format!("Unknown option: {arg}\nRun 'rustchat --help' for usage."),
+            Self::Id => {
+                format!("Opsi tidak dikenal: {arg}\nJalankan 'rustchat --help' untuk bantuan.")
+            }
+        }
+    }
+
+    pub fn warn_profile_not_found(self, query: &str) -> String {
+        match self {
+            Self::En => format!("Profile '{query}' not found; using saved active profile."),
+            Self::Id => {
+                format!("Profil '{query}' tidak ditemukan; memakai profil aktif tersimpan.")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_language_parsing() {
+        assert_eq!(Language::from_str_code("en"), Some(Language::En));
+        assert_eq!(Language::from_str_code("EN_US"), Some(Language::En));
+        assert_eq!(Language::from_str_code("english"), Some(Language::En));
+        assert_eq!(Language::from_str_code("id"), Some(Language::Id));
+        assert_eq!(Language::from_str_code("id_ID"), Some(Language::Id));
+        assert_eq!(Language::from_str_code("indo"), Some(Language::Id));
+        assert_eq!(Language::from_str_code("fr"), None);
+        assert_eq!(Language::from_str_code(""), None);
+    }
+
+    #[test]
+    fn test_language_toggle() {
+        assert_eq!(Language::En.toggle(), Language::Id);
+        assert_eq!(Language::Id.toggle(), Language::En);
+    }
+
+    #[test]
+    fn test_bilingual_strings_differ_and_non_empty() {
+        let en = Language::En;
+        let id = Language::Id;
+
+        assert!(!en.tooltip_add_profile().is_empty());
+        assert!(!id.tooltip_add_profile().is_empty());
+        assert_ne!(en.tooltip_add_profile(), id.tooltip_add_profile());
+        assert_ne!(en.menu_toggle_language(), id.menu_toggle_language());
+        assert_ne!(en.banner_language_switched(), id.banner_language_switched());
+        assert_ne!(en.err_min_one_profile(), id.err_min_one_profile());
+        assert_ne!(
+            en.download_saved(Path::new("/tmp/a.png")),
+            id.download_saved(Path::new("/tmp/a.png"))
+        );
+    }
+}

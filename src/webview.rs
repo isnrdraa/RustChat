@@ -184,22 +184,26 @@ pub fn create_profile_webview(
             }
 
             {
+                let config = Rc::clone(&config);
                 let dl_dir = dl_dir.clone();
                 let saved_path = Rc::clone(&saved_path);
                 let on_download_status = Rc::clone(&on_download_status);
                 download.connect_finished(move |_| {
+                    let lang = config.borrow().resolved_language();
                     let msg = match saved_path.borrow().as_ref() {
-                        Some(path) => format!("Tersimpan: {}", path.display()),
-                        None => format!("Download selesai di {}", dl_dir.display()),
+                        Some(path) => lang.download_saved(path),
+                        None => lang.download_finished_in(&dl_dir),
                     };
                     on_download_status(msg, Some(dl_dir.clone()));
                 });
             }
 
             {
+                let config = Rc::clone(&config);
                 let on_download_status = Rc::clone(&on_download_status);
                 download.connect_failed(move |_, err| {
-                    on_download_status(format!("Download gagal: {err}"), None);
+                    let lang = config.borrow().resolved_language();
+                    on_download_status(lang.download_failed(&err.to_string()), None);
                 });
             }
         });
@@ -285,17 +289,20 @@ pub fn create_profile_webview(
         let config = Rc::clone(&config);
         let profile_id = profile_id.clone();
         webview.connect_show_notification(move |_, notification| {
-            let profile_name = config
-                .borrow()
-                .profiles
-                .iter()
-                .find(|p| p.id == profile_id)
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| profile_id.clone());
+            let (profile_name, lang) = {
+                let cfg = config.borrow();
+                let name = cfg
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == profile_id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| profile_id.clone());
+                (name, cfg.resolved_language())
+            };
             let title = notification
                 .title()
                 .map(|s| s.to_string())
-                .unwrap_or_else(|| "Pesan Baru".to_string());
+                .unwrap_or_else(|| lang.notif_new_message().to_string());
             let body = notification
                 .body()
                 .map(|s| s.to_string())
