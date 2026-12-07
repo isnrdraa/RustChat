@@ -1,0 +1,1035 @@
+use super::topbar::{topbar_html, TOPBAR_LOGICAL_HEIGHT};
+use super::tray::{WindowsTray, TRAY_QUIT_ID, TRAY_TOGGLE_ID};
+use crate::config::{
+    profile_data_dir, unique_download_path, AppConfig, ThemeMode,
+};
+use crate::web_common::{
+    is_whatsapp_internal_url, parse_unread_count, privacy_blur_script, render_app_icon_rgba,
+    send_desktop_notification, theme_sync_script, WHATSAPP_URL, WINDOWS_USER_AGENT,
+};
+use crate::CliOptions;
+use serde::Deserialize;
+use serde_json::json;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::rc::Rc;
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
+use tao::window::{Icon, Theme, Window, WindowBuilder};
+use tray_icon::menu::{ContextMenu, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+};
+use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
+
+const WINDOW_CLASS_NAME: &str = "id.rustchat.App";
+const SINGLE_INSTANCE_MUTEX: &str = "Local\\id.rustchat.App";
+
+const MENU_RENAME: &str = "menu.rename";
+const MENU_REMOVE: &str = "menu.remove";
+const MENU_ZOOM_IN: &str = "menu.zoom_in";
+const MENU_ZOOM_OUT: &str = "menu.zoom_out";
+const MENU_ZOOM_RESET: &str = "menu.zoom_reset";
+const MENU_LANG: &str = "menu.lang";
+
+#[derive(Debug)]
+pub enum AppEvent {
+    TopbarIpc(String),
+    WhatsAppIpc {
+        profile_id: String,
+        body: String,
+    },
+    TitleChanged {
+        profile_id: String,
+        title: String,
+    },
+    DownloadFinished {
+        path: Option<PathBuf>,
+        dir: PathBuf,
+        success: bool,
+    },
+    TrayToggle,
+    TrayQuit,
+    MenuAction(String),
+    NotificationClicked(String),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum TopbarMessage {
+    SelectProfile { id: String },
+    OpenAddModal,
+    AddProfile { name: String },
+    RenameProfile { name: String },
+    RemoveProfile,
+    Reload,
+    ToggleBlur,
+    ToggleTheme,
+    OpenDownloads,
+    OpenLastDownload,
+    OpenMenu,
+    ModalExpand { open: bool },
+    Shortcut { action: String, index: Option<usize> },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum WhatsAppMessage {
+    Notification { title: String, body: String },
+    Shortcut { action: String, index: Option<usize> },
+}
+
+struct ProfileWebView {
+    _context: WebContext,
+    webview: WebView,
+    zoom: f64,
+}
+
+struct AppState {
+    window: Window,
+    config: Rc<RefCell<AppConfig>>,
+    topbar_webview: WebView,
+    _topbar_context: WebContext,
+    profile_views: HashMap<String, ProfileWebView>,
+    unread_counts: HashMap<String, u32>,
+    privacy_blur: bool,
+    modal_open: bool,
+    last_download_dir: Option<PathBuf>,
+    tray: Option<WindowsTray>,
+    proxy: EventLoopProxy<AppEvent>,
+    enable_devtools: bool,
+}
+
+pub fn run(opts: CliOptions) -> ExitCode {
+    if activate_existing_instance() {
+        return ExitCode::SUCCESS;
+    }
+
+    let mut cfg = AppConfig::load();
+    if let Some(lang) = opts.initial_language {
+        cfg.language = Some(lang);
+    }
+    let startup_lang = cfg.resolved_language();
+
+    if let Some(ref query) = opts.initial_profile {
+        if let Some(profile) = cfg.find_profile(query) {
+            cfg.active_profile_id = profile.id.clone();
+        } else {
+            eprintln!("{}", startup_lang.warn_profile_not_found(query));
+        }
+    }
+
+    let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    {
+        let menu_proxy = proxy.clone();
+        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            let id = event.id.0;
+            if id == TRAY_TOGGLE_ID {
+                let _ = menu_proxy.send_event(AppEvent::TrayToggle);
+            } else if id == TRAY_QUIT_ID {
+                let _ = menu_proxy.send_event(AppEvent::TrayQuit);
+            } else {
+                let _ = menu_proxy.send_event(AppEvent::MenuAction(id));
+            }
+        }));
+    }
+
+    let window_icon = Icon::from_rgba(render_app_icon_rgba(64, false), 64, 64).ok();
+    let window = WindowBuilder::new()
+        .with_title("RustChat")
+        .with_window_classname(WINDOW_CLASS_NAME)
+        .with_inner_size(LogicalSize::new(cfg.window_width, cfg.window_height))
+        .with_window_icon(window_icon)
+        .with_theme(Some(to_tao_theme(cfg.theme)))
+        .build(&event_loop)
+        .expect("Failed to create Windows window");
+
+    let tray = if opts.enable_tray {
+        match WindowsTray::spawn(startup_lang, proxy.clone()) {
+            Ok(t) => Some(t),
+            Err(err) => {
+                eprintln!("{err}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let ui_shell_dir = dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("rustchat")
+        .join("ui-shell");
+    let _ = fs::create_dir_all(&ui_shell_dir);
+    let mut topbar_context = WebContext::new(Some(ui_shell_dir));
+
+    let topbar_proxy = proxy.clone();
+    let topbar_rect = compute_topbar_rect(&window, false);
+    let topbar_webview = WebViewBuilder::new_with_web_context(&mut topbar_context)
+        .with_html(topbar_html())
+        .with_bounds(topbar_rect)
+        .with_background_color(theme_bg_rgba(cfg.theme))
+        .with_ipc_handler(move |req| {
+            let _ = topbar_proxy.send_event(AppEvent::TopbarIpc(req.body().clone()));
+        })
+        .build_as_child(&window)
+        .expect("Failed to build topbar WebView");
+
+    let active_id = cfg.active_profile_id.clone();
+    let mut state = AppState {
+        window,
+        config: Rc::new(RefCell::new(cfg)),
+        topbar_webview,
+        _topbar_context: topbar_context,
+        profile_views: HashMap::new(),
+        unread_counts: HashMap::new(),
+        privacy_blur: false,
+        modal_open: false,
+        last_download_dir: None,
+        tray,
+        proxy,
+        enable_devtools: opts.enable_devtools,
+    };
+
+    select_profile(&mut state, &active_id);
+    push_topbar_state(&state, None, false);
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                save_window_size(&state);
+                if let Some(ref mut tray) = state.tray {
+                    state.window.set_visible(false);
+                    tray.set_window_visible(false);
+                } else {
+                    *control_flow = ControlFlow::Exit;
+                }
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Resized(_),
+                ..
+            } => {
+                relayout_webviews(&state);
+            }
+            Event::UserEvent(app_event) => match app_event {
+                AppEvent::TopbarIpc(raw) => handle_topbar_ipc(&mut state, &raw),
+                AppEvent::WhatsAppIpc { profile_id, body } => {
+                    handle_whatsapp_ipc(&mut state, &profile_id, &body);
+                }
+                AppEvent::TitleChanged { profile_id, title } => {
+                    match parse_unread_count(&title) {
+                        Some(n) if n > 0 => {
+                            state.unread_counts.insert(profile_id, n);
+                        }
+                        _ => {
+                            state.unread_counts.remove(&profile_id);
+                        }
+                    }
+                    sync_window_title_and_tray(&mut state);
+                    push_topbar_state(&state, None, false);
+                }
+                AppEvent::DownloadFinished { path, dir, success } => {
+                    let lang = state.config.borrow().resolved_language();
+                    let msg = if success {
+                        match path {
+                            Some(ref p) => lang.download_saved(p),
+                            None => lang.download_finished_in(&dir),
+                        }
+                    } else {
+                        lang.download_failed("WebView2")
+                    };
+                    if success {
+                        state.last_download_dir = Some(dir);
+                    }
+                    push_topbar_state(&state, Some(&msg), success);
+                }
+                AppEvent::TrayToggle => {
+                    let visible = state.window.is_visible();
+                    if visible {
+                        state.window.set_visible(false);
+                        if let Some(ref mut tray) = state.tray {
+                            tray.set_window_visible(false);
+                        }
+                    } else {
+                        show_and_focus_window(&mut state);
+                    }
+                }
+                AppEvent::TrayQuit => {
+                    save_window_size(&state);
+                    *control_flow = ControlFlow::Exit;
+                }
+                AppEvent::MenuAction(id) => handle_menu_action(&mut state, &id),
+                AppEvent::NotificationClicked(profile_id) => {
+                    show_and_focus_window(&mut state);
+                    let exists = state
+                        .config
+                        .borrow()
+                        .profiles
+                        .iter()
+                        .any(|p| p.id == profile_id);
+                    if exists {
+                        select_profile(&mut state, &profile_id);
+                        push_topbar_state(&state, None, false);
+                    }
+                }
+            },
+            _ => {}
+        }
+    });
+}
+
+fn activate_existing_instance() -> bool {
+    let mutex_name = to_wide_null(SINGLE_INSTANCE_MUTEX);
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
+    if handle.is_null() {
+        return false;
+    }
+
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        let class_name = to_wide_null(WINDOW_CLASS_NAME);
+        let hwnd = unsafe { FindWindowW(class_name.as_ptr(), std::ptr::null()) };
+        if !hwnd.is_null() {
+            unsafe {
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            }
+        }
+        return true;
+    }
+
+    // Keep the mutex handle alive for the lifetime of the process.
+    let _ = Box::leak(Box::new(handle as usize));
+    false
+}
+
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn show_and_focus_window(state: &mut AppState) {
+    state.window.set_visible(true);
+    state.window.set_focus();
+    if let Some(ref mut tray) = state.tray {
+        tray.set_window_visible(true);
+    }
+}
+
+fn to_tao_theme(theme: ThemeMode) -> Theme {
+    match theme {
+        ThemeMode::Dark => Theme::Dark,
+        ThemeMode::Light => Theme::Light,
+    }
+}
+
+fn theme_bg_rgba(theme: ThemeMode) -> wry::RGBA {
+    match theme {
+        ThemeMode::Dark => (17, 27, 33, 255),
+        ThemeMode::Light => (255, 255, 255, 255),
+    }
+}
+
+fn topbar_physical_height(window: &Window) -> i32 {
+    (TOPBAR_LOGICAL_HEIGHT * window.scale_factor()).round() as i32
+}
+
+fn compute_topbar_rect(window: &Window, modal_open: bool) -> Rect {
+    let size = window.inner_size();
+    let height = if modal_open {
+        size.height
+    } else {
+        topbar_physical_height(window).max(1) as u32
+    };
+    Rect {
+        position: wry::dpi::PhysicalPosition::new(0, 0).into(),
+        size: wry::dpi::PhysicalSize::new(size.width.max(1), height.max(1)).into(),
+    }
+}
+
+fn compute_content_rect(window: &Window) -> Rect {
+    let size = window.inner_size();
+    let bar_h = topbar_physical_height(window).max(1);
+    let content_h = (size.height as i32 - bar_h).max(1) as u32;
+    Rect {
+        position: wry::dpi::PhysicalPosition::new(0, bar_h).into(),
+        size: wry::dpi::PhysicalSize::new(size.width.max(1), content_h).into(),
+    }
+}
+
+fn relayout_webviews(state: &AppState) {
+    let _ = state
+        .topbar_webview
+        .set_bounds(compute_topbar_rect(&state.window, state.modal_open));
+    let content_rect = compute_content_rect(&state.window);
+    for pv in state.profile_views.values() {
+        let _ = pv.webview.set_bounds(content_rect);
+    }
+}
+
+fn select_profile(state: &mut AppState, profile_id: &str) {
+    if !state.profile_views.contains_key(profile_id) {
+        let created = create_windows_profile_webview(state, profile_id);
+        state.profile_views.insert(profile_id.to_string(), created);
+    }
+
+    for (id, pv) in &state.profile_views {
+        let _ = pv.webview.set_visible(id == profile_id);
+    }
+
+    {
+        let mut cfg = state.config.borrow_mut();
+        if cfg.active_profile_id != profile_id {
+            cfg.active_profile_id = profile_id.to_string();
+            let lang = cfg.resolved_language();
+            if let Err(err) = cfg.save() {
+                eprintln!("{}", err.localized(lang));
+            }
+        }
+    }
+
+    sync_window_title_and_tray(state);
+}
+
+fn create_windows_profile_webview(state: &AppState, profile_id: &str) -> ProfileWebView {
+    let data_dir = profile_data_dir(profile_id);
+    let _ = fs::create_dir_all(&data_dir);
+    let mut context = WebContext::new(Some(data_dir));
+
+    let (theme, blur) = (state.config.borrow().theme, state.privacy_blur);
+    let init_js = build_whatsapp_init_script(theme, blur);
+
+    let pid_ipc = profile_id.to_string();
+    let proxy_ipc = state.proxy.clone();
+
+    let pid_title = profile_id.to_string();
+    let proxy_title = state.proxy.clone();
+
+    let pid_dl = profile_id.to_string();
+    let cfg_dl = Rc::clone(&state.config);
+    let proxy_dl = state.proxy.clone();
+    let last_dl_dir = Rc::new(RefCell::new(None::<PathBuf>));
+    let last_dl_dir_done = Rc::clone(&last_dl_dir);
+
+    let webview = WebViewBuilder::new_with_web_context(&mut context)
+        .with_url(WHATSAPP_URL)
+        .with_user_agent(WINDOWS_USER_AGENT)
+        .with_devtools(state.enable_devtools)
+        .with_background_color(theme_bg_rgba(theme))
+        .with_bounds(compute_content_rect(&state.window))
+        .with_initialization_script(init_js)
+        .with_navigation_handler(|url| {
+            if is_whatsapp_internal_url(&url) {
+                true
+            } else {
+                open_external_url(&url);
+                false
+            }
+        })
+        .with_new_window_req_handler(|url, _| {
+            if !url.is_empty() {
+                open_external_url(&url);
+            }
+            NewWindowResponse::Deny
+        })
+        .with_download_started_handler(move |_uri, dest_path| {
+            let dl_dir = cfg_dl.borrow().profile_download_dir(&pid_dl);
+            if let Err(err) = fs::create_dir_all(&dl_dir) {
+                eprintln!(
+                    "Failed to create download folder {}: {err}",
+                    dl_dir.display()
+                );
+                return false;
+            }
+            let suggested = dest_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("download");
+            let target = unique_download_path(&dl_dir, suggested);
+            *dest_path = target;
+            *last_dl_dir.borrow_mut() = Some(dl_dir);
+            true
+        })
+        .with_download_completed_handler(move |_uri, path, success| {
+            let dir = last_dl_dir_done
+                .borrow()
+                .clone()
+                .unwrap_or_else(crate::config::default_download_base_dir);
+            let _ = proxy_dl.send_event(AppEvent::DownloadFinished { path, dir, success });
+        })
+        .with_document_title_changed_handler(move |title| {
+            let _ = proxy_title.send_event(AppEvent::TitleChanged {
+                profile_id: pid_title.clone(),
+                title,
+            });
+        })
+        .with_ipc_handler(move |req| {
+            let _ = proxy_ipc.send_event(AppEvent::WhatsAppIpc {
+                profile_id: pid_ipc.clone(),
+                body: req.body().clone(),
+            });
+        })
+        .build_as_child(&state.window)
+        .expect("Failed to create profile WebView2");
+
+    ProfileWebView {
+        _context: context,
+        webview,
+        zoom: 1.0,
+    }
+}
+
+fn build_whatsapp_init_script(theme: ThemeMode, privacy_blur: bool) -> String {
+    let theme_js = theme_sync_script(theme, false);
+    let blur_js = if privacy_blur {
+        privacy_blur_script(true)
+    } else {
+        String::new()
+    };
+
+    format!(
+        r#"(function() {{
+  if (window.__rustchatInit) return;
+  window.__rustchatInit = true;
+
+  var NativeNotification = window.Notification;
+  if (NativeNotification) {{
+    var WrappedNotification = function(title, options) {{
+      var body = (options && options.body) ? String(options.body) : '';
+      try {{
+        window.ipc.postMessage(JSON.stringify({{
+          type: 'notification',
+          title: String(title || ''),
+          body: body
+        }}));
+      }} catch (_) {{}}
+      return {{ close: function() {{}} }};
+    }};
+    WrappedNotification.permission = 'granted';
+    WrappedNotification.requestPermission = function(cb) {{
+      if (typeof cb === 'function') cb('granted');
+      return Promise.resolve('granted');
+    }};
+    window.Notification = WrappedNotification;
+  }}
+
+  window.addEventListener('keydown', function(e) {{
+    if (e.key === 'F5') {{
+      e.preventDefault();
+      window.ipc.postMessage(JSON.stringify({{ type: 'shortcut', action: 'reload' }}));
+      return;
+    }}
+    if (!e.ctrlKey) return;
+    if (e.shiftKey && (e.key === 'b' || e.key === 'B')) {{
+      e.preventDefault();
+      window.ipc.postMessage(JSON.stringify({{ type: 'shortcut', action: 'toggle_blur' }}));
+    }} else if (e.key >= '1' && e.key <= '9') {{
+      e.preventDefault();
+      window.ipc.postMessage(JSON.stringify({{
+        type: 'shortcut',
+        action: 'profile_index',
+        index: parseInt(e.key, 10) - 1
+      }}));
+    }} else if (e.key === 'r' || e.key === 'R') {{
+      e.preventDefault();
+      window.ipc.postMessage(JSON.stringify({{ type: 'shortcut', action: 'reload' }}));
+    }} else if (e.key === '+' || e.key === '=') {{
+      e.preventDefault();
+      window.ipc.postMessage(JSON.stringify({{ type: 'shortcut', action: 'zoom_in' }}));
+    }} else if (e.key === '-') {{
+      e.preventDefault();
+      window.ipc.postMessage(JSON.stringify({{ type: 'shortcut', action: 'zoom_out' }}));
+    }} else if (e.key === '0') {{
+      e.preventDefault();
+      window.ipc.postMessage(JSON.stringify({{ type: 'shortcut', action: 'zoom_reset' }}));
+    }} else if (e.key === 'q' || e.key === 'Q') {{
+      e.preventDefault();
+      window.ipc.postMessage(JSON.stringify({{ type: 'shortcut', action: 'quit' }}));
+    }}
+  }}, true);
+}})();
+{theme_js}
+{blur_js}"#
+    )
+}
+
+fn handle_topbar_ipc(state: &mut AppState, raw: &str) {
+    let Ok(msg) = serde_json::from_str::<TopbarMessage>(raw) else {
+        return;
+    };
+
+    match msg {
+        TopbarMessage::SelectProfile { id } => {
+            select_profile(state, &id);
+            push_topbar_state(state, None, false);
+        }
+        TopbarMessage::OpenAddModal => {
+            let lang = state.config.borrow().resolved_language();
+            open_modal(
+                state,
+                json!({
+                    "kind": "add",
+                    "title": lang.dialog_add_title(),
+                    "body": lang.dialog_add_prompt(),
+                    "showInput": true,
+                    "initialValue": "",
+                    "showCancel": true,
+                    "cancelLabel": lang.dialog_cancel(),
+                    "confirmLabel": lang.dialog_add_confirm(),
+                    "danger": false
+                }),
+            );
+        }
+        TopbarMessage::AddProfile { name } => {
+            let lang = state.config.borrow().resolved_language();
+            let res = state.config.borrow_mut().add_profile(&name);
+            match res {
+                Ok(profile) => {
+                    select_profile(state, &profile.id);
+                    push_topbar_state(state, None, false);
+                }
+                Err(err) => show_error_modal(state, &err.localized(lang)),
+            }
+        }
+        TopbarMessage::RenameProfile { name } => {
+            let (active_id, lang) = {
+                let cfg = state.config.borrow();
+                (cfg.active_profile_id.clone(), cfg.resolved_language())
+            };
+            let res = state
+                .config
+                .borrow_mut()
+                .rename_profile(&active_id, &name);
+            match res {
+                Ok(()) => {
+                    sync_window_title_and_tray(state);
+                    push_topbar_state(state, None, false);
+                }
+                Err(err) => show_error_modal(state, &err.localized(lang)),
+            }
+        }
+        TopbarMessage::RemoveProfile => {
+            let (active_id, lang) = {
+                let cfg = state.config.borrow();
+                (cfg.active_profile_id.clone(), cfg.resolved_language())
+            };
+            let res = state.config.borrow_mut().remove_profile(&active_id);
+            match res {
+                Ok(_) => {
+                    state.profile_views.remove(&active_id);
+                    state.unread_counts.remove(&active_id);
+                    AppConfig::delete_profile_storage(&active_id);
+                    let next_id = state.config.borrow().active_profile_id.clone();
+                    select_profile(state, &next_id);
+                    push_topbar_state(state, None, false);
+                }
+                Err(err) => show_error_modal(state, &err.localized(lang)),
+            }
+        }
+        TopbarMessage::Reload => reload_active(state),
+        TopbarMessage::ToggleBlur => toggle_blur(state),
+        TopbarMessage::ToggleTheme => toggle_theme(state),
+        TopbarMessage::OpenDownloads => {
+            let dir = {
+                let cfg = state.config.borrow();
+                cfg.profile_download_dir(&cfg.active_profile_id)
+            };
+            open_directory(&dir);
+        }
+        TopbarMessage::OpenLastDownload => {
+            if let Some(ref dir) = state.last_download_dir {
+                open_directory(dir);
+            }
+        }
+        TopbarMessage::OpenMenu => show_popup_menu(state),
+        TopbarMessage::ModalExpand { open } => {
+            state.modal_open = open;
+            relayout_webviews(state);
+        }
+        TopbarMessage::Shortcut { action, index } => handle_shortcut(state, &action, index),
+    }
+}
+
+fn handle_whatsapp_ipc(state: &mut AppState, profile_id: &str, raw: &str) {
+    let Ok(msg) = serde_json::from_str::<WhatsAppMessage>(raw) else {
+        return;
+    };
+
+    match msg {
+        WhatsAppMessage::Notification { title, body } => {
+            let (profile_name, lang) = {
+                let cfg = state.config.borrow();
+                let name = cfg
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == profile_id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| profile_id.to_string());
+                (name, cfg.resolved_language())
+            };
+            let resolved_title = if title.trim().is_empty() {
+                lang.notif_new_message().to_string()
+            } else {
+                title
+            };
+            let (tx, rx) = async_channel::unbounded::<String>();
+            send_desktop_notification(
+                profile_id.to_string(),
+                &profile_name,
+                &resolved_title,
+                &body,
+                lang.notif_open_action(),
+                tx,
+            );
+            let proxy = state.proxy.clone();
+            std::thread::spawn(move || {
+                if let Ok(clicked_pid) = rx.recv_blocking() {
+                    let _ = proxy.send_event(AppEvent::NotificationClicked(clicked_pid));
+                }
+            });
+        }
+        WhatsAppMessage::Shortcut { action, index } => handle_shortcut(state, &action, index),
+    }
+}
+
+fn handle_shortcut(state: &mut AppState, action: &str, index: Option<usize>) {
+    match action {
+        "profile_index" => {
+            if let Some(idx) = index {
+                let target = state
+                    .config
+                    .borrow()
+                    .profiles
+                    .get(idx)
+                    .map(|p| p.id.clone());
+                if let Some(id) = target {
+                    select_profile(state, &id);
+                    push_topbar_state(state, None, false);
+                }
+            }
+        }
+        "reload" => reload_active(state),
+        "toggle_blur" => toggle_blur(state),
+        "zoom_in" => adjust_zoom(state, 0.1),
+        "zoom_out" => adjust_zoom(state, -0.1),
+        "zoom_reset" => reset_zoom(state),
+        "quit" => {
+            let _ = state.proxy.send_event(AppEvent::TrayQuit);
+        }
+        _ => {}
+    }
+}
+
+fn handle_menu_action(state: &mut AppState, id: &str) {
+    match id {
+        MENU_RENAME => {
+            let (lang, current_name) = {
+                let cfg = state.config.borrow();
+                let name = cfg
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == cfg.active_profile_id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                (cfg.resolved_language(), name)
+            };
+            open_modal(
+                state,
+                json!({
+                    "kind": "rename",
+                    "title": lang.dialog_rename_title(),
+                    "body": lang.dialog_rename_prompt(),
+                    "showInput": true,
+                    "initialValue": current_name,
+                    "showCancel": true,
+                    "cancelLabel": lang.dialog_cancel(),
+                    "confirmLabel": lang.dialog_rename_confirm(),
+                    "danger": false
+                }),
+            );
+        }
+        MENU_REMOVE => {
+            let (lang, count, name, dl_dir) = {
+                let cfg = state.config.borrow();
+                let id = &cfg.active_profile_id;
+                let name = cfg
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == *id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| id.clone());
+                (
+                    cfg.resolved_language(),
+                    cfg.profiles.len(),
+                    name,
+                    cfg.profile_download_dir(id),
+                )
+            };
+            if count <= 1 {
+                show_error_modal(state, lang.err_min_one_profile());
+                return;
+            }
+            open_modal(
+                state,
+                json!({
+                    "kind": "remove",
+                    "title": lang.dialog_remove_title(&name),
+                    "body": lang.dialog_remove_body(&dl_dir),
+                    "showInput": false,
+                    "initialValue": "",
+                    "showCancel": true,
+                    "cancelLabel": lang.dialog_cancel(),
+                    "confirmLabel": lang.dialog_remove_confirm(),
+                    "danger": true
+                }),
+            );
+        }
+        MENU_ZOOM_IN => adjust_zoom(state, 0.1),
+        MENU_ZOOM_OUT => adjust_zoom(state, -0.1),
+        MENU_ZOOM_RESET => reset_zoom(state),
+        MENU_LANG => {
+            let next = {
+                let mut cfg = state.config.borrow_mut();
+                let next = cfg.resolved_language().toggle();
+                cfg.language = Some(next);
+                if let Err(err) = cfg.save() {
+                    eprintln!("{}", err.localized(next));
+                }
+                next
+            };
+            if let Some(ref mut tray) = state.tray {
+                tray.set_language(next);
+            }
+            push_topbar_state(state, Some(next.banner_language_switched()), false);
+        }
+        _ => {}
+    }
+}
+
+fn show_popup_menu(state: &AppState) {
+    let lang = state.config.borrow().resolved_language();
+    let rename = MenuItem::with_id(MenuId::new(MENU_RENAME), lang.menu_rename_profile(), true, None);
+    let remove = MenuItem::with_id(MenuId::new(MENU_REMOVE), lang.menu_remove_profile(), true, None);
+    let sep1 = PredefinedMenuItem::separator();
+    let zoom_in = MenuItem::with_id(MenuId::new(MENU_ZOOM_IN), lang.menu_zoom_in(), true, None);
+    let zoom_out = MenuItem::with_id(MenuId::new(MENU_ZOOM_OUT), lang.menu_zoom_out(), true, None);
+    let zoom_reset =
+        MenuItem::with_id(MenuId::new(MENU_ZOOM_RESET), lang.menu_zoom_reset(), true, None);
+    let sep2 = PredefinedMenuItem::separator();
+    let lang_item = MenuItem::with_id(MenuId::new(MENU_LANG), lang.menu_toggle_language(), true, None);
+
+    if let Ok(menu) = Menu::with_items(&[
+        &rename,
+        &remove,
+        &sep1,
+        &zoom_in,
+        &zoom_out,
+        &zoom_reset,
+        &sep2,
+        &lang_item,
+    ]) {
+        let hwnd = state.window.hwnd();
+        let size = state.window.inner_size();
+        let pos = tray_icon::menu::dpi::Position::Physical(
+            tray_icon::menu::dpi::PhysicalPosition::new(
+                (size.width as i32 - 16).max(0),
+                topbar_physical_height(&state.window),
+            ),
+        );
+        unsafe {
+            menu.show_context_menu_for_hwnd(hwnd, Some(pos));
+        }
+    }
+}
+
+fn reload_active(state: &AppState) {
+    let active_id = state.config.borrow().active_profile_id.clone();
+    if let Some(pv) = state.profile_views.get(&active_id) {
+        let _ = pv.webview.reload();
+    }
+}
+
+fn adjust_zoom(state: &mut AppState, delta: f64) {
+    let active_id = state.config.borrow().active_profile_id.clone();
+    if let Some(pv) = state.profile_views.get_mut(&active_id) {
+        pv.zoom = (pv.zoom + delta).clamp(0.5, 2.5);
+        let _ = pv.webview.zoom(pv.zoom);
+    }
+}
+
+fn reset_zoom(state: &mut AppState) {
+    let active_id = state.config.borrow().active_profile_id.clone();
+    if let Some(pv) = state.profile_views.get_mut(&active_id) {
+        pv.zoom = 1.0;
+        let _ = pv.webview.zoom(1.0);
+    }
+}
+
+fn toggle_blur(state: &mut AppState) {
+    state.privacy_blur = !state.privacy_blur;
+    let script = privacy_blur_script(state.privacy_blur);
+    for pv in state.profile_views.values() {
+        let _ = pv.webview.evaluate_script(&script);
+    }
+    push_topbar_state(state, None, false);
+}
+
+fn toggle_theme(state: &mut AppState) {
+    let next_theme = {
+        let mut cfg = state.config.borrow_mut();
+        cfg.theme = cfg.theme.toggle();
+        let lang = cfg.resolved_language();
+        if let Err(err) = cfg.save() {
+            eprintln!("{}", err.localized(lang));
+        }
+        cfg.theme
+    };
+
+    state.window.set_theme(Some(to_tao_theme(next_theme)));
+    let bg = theme_bg_rgba(next_theme);
+    let _ = state.topbar_webview.set_background_color(bg);
+    let script = theme_sync_script(next_theme, true);
+    for pv in state.profile_views.values() {
+        let _ = pv.webview.set_background_color(bg);
+        let _ = pv.webview.evaluate_script(&script);
+    }
+    push_topbar_state(state, None, false);
+}
+
+fn open_modal(state: &mut AppState, modal_json: serde_json::Value) {
+    state.modal_open = true;
+    relayout_webviews(state);
+    let js = format!("window.rustchatOpenModal({modal_json});");
+    let _ = state.topbar_webview.evaluate_script(&js);
+}
+
+fn show_error_modal(state: &mut AppState, message: &str) {
+    let lang = state.config.borrow().resolved_language();
+    open_modal(
+        state,
+        json!({
+            "kind": "error",
+            "title": "RustChat",
+            "body": message,
+            "showInput": false,
+            "initialValue": "",
+            "showCancel": false,
+            "cancelLabel": lang.dialog_cancel(),
+            "confirmLabel": "OK",
+            "danger": false
+        }),
+    );
+}
+
+fn push_topbar_state(state: &AppState, status_msg: Option<&str>, has_download_dir: bool) {
+    let cfg = state.config.borrow();
+    let lang = cfg.resolved_language();
+    let profiles: Vec<_> = cfg
+        .profiles
+        .iter()
+        .map(|p| {
+            let unread = state.unread_counts.get(&p.id).copied().unwrap_or(0);
+            json!({
+                "id": p.id,
+                "name": p.name,
+                "unread": unread,
+            })
+        })
+        .collect();
+
+    let payload = json!({
+        "dark": cfg.theme.is_dark(),
+        "privacyBlur": state.privacy_blur,
+        "activeId": cfg.active_profile_id,
+        "profiles": profiles,
+        "statusMessage": status_msg,
+        "hasDownloadDir": has_download_dir,
+        "openFolderLabel": lang.btn_open_folder(),
+        "tooltips": {
+            "add": lang.tooltip_add_profile(),
+            "reload": lang.tooltip_reload(),
+            "downloads": lang.tooltip_open_downloads(),
+            "menu": lang.tooltip_menu(),
+            "blur": if state.privacy_blur {
+                lang.tooltip_disable_privacy_blur()
+            } else {
+                lang.tooltip_enable_privacy_blur()
+            },
+            "theme": if cfg.theme.is_dark() {
+                lang.tooltip_switch_to_light()
+            } else {
+                lang.tooltip_switch_to_dark()
+            },
+        }
+    });
+
+    let js = format!("window.rustchatUpdate({payload});");
+    let _ = state.topbar_webview.evaluate_script(&js);
+}
+
+fn sync_window_title_and_tray(state: &mut AppState) {
+    let (active_name, active_unread) = {
+        let cfg = state.config.borrow();
+        let name = cfg
+            .profiles
+            .iter()
+            .find(|p| p.id == cfg.active_profile_id)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "Default".to_string());
+        let unread = state.unread_counts.get(&cfg.active_profile_id).copied();
+        (name, unread)
+    };
+
+    let title = match active_unread {
+        Some(n) if n > 0 => format!("({n}) RustChat — {active_name}"),
+        _ => format!("RustChat — {active_name}"),
+    };
+    state.window.set_title(&title);
+
+    let total_unread: u32 = state.unread_counts.values().copied().sum();
+    if let Some(ref mut tray) = state.tray {
+        tray.set_total_unread(total_unread);
+    }
+}
+
+fn save_window_size(state: &AppState) {
+    let scale = state.window.scale_factor();
+    let phys = state.window.inner_size();
+    let width = (phys.width as f64 / scale).round() as i32;
+    let height = (phys.height as f64 / scale).round() as i32;
+
+    let mut cfg = state.config.borrow_mut();
+    cfg.window_width = width.max(400);
+    cfg.window_height = height.max(300);
+    let lang = cfg.resolved_language();
+    if let Err(err) = cfg.save() {
+        eprintln!("{}", err.localized(lang));
+    }
+}
+
+fn open_external_url(url: &str) {
+    let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+}
+
+fn open_directory(path: &Path) {
+    if let Err(err) = fs::create_dir_all(path) {
+        eprintln!(
+            "Failed to create download directory {}: {err}",
+            path.display()
+        );
+        return;
+    }
+    let _ = Command::new("explorer").arg(path).spawn();
+}
