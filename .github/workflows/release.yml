@@ -13,8 +13,16 @@ env:
 
 jobs:
   build-deb:
-    name: Build Debian Package
-    runs-on: ubuntu-22.04
+    name: Build Debian Package (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            os: ubuntu-22.04
+          - arch: arm64
+            os: ubuntu-22.04-arm
     steps:
       - uses: actions/checkout@v4
 
@@ -41,8 +49,8 @@ jobs:
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
         with:
-          name: linux-deb
-          path: target/rustchat_*.deb
+          name: linux-deb-${{ matrix.arch }}
+          path: target/rustchat_*_${{ matrix.arch }}.deb
 
   build-windows:
     name: Build Windows Installer

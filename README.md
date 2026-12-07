@@ -17,7 +17,7 @@ RustChat is a lightweight WhatsApp Web desktop client written in Rust. It uses G
 
 Download the latest release assets from [GitHub Releases](https://github.com/isnrdraa/RustChat/releases):
 
-- **Debian / Ubuntu** (`rustchat_*.deb`):
+- **Debian / Ubuntu (`amd64` and `arm64`)** (`rustchat_*_<arch>.deb`):
 
   ```bash
   sudo apt install ./rustchat_*.deb
@@ -30,7 +30,7 @@ Download the latest release assets from [GitHub Releases](https://github.com/isn
 
 ### Linux (Debian / Ubuntu)
 
-Compatible with Debian 12 (Bookworm), Debian 13 (Trixie), Ubuntu 22.04 LTS, and Ubuntu 24.04 LTS.
+Compatible with Debian 12 (Bookworm), Debian 13 (Trixie), Ubuntu 22.04 LTS, and Ubuntu 24.04 LTS on `amd64` and `arm64`.
 
 Build dependencies:
 
