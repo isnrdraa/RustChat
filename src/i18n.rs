@@ -151,6 +151,22 @@ impl Language {
         }
     }
 
+    pub fn menu_check_updates(self) -> &'static str {
+        match self {
+            Self::En => "Check for Updates",
+            Self::Id => "Periksa Pembaruan",
+        }
+    }
+
+    pub fn menu_auto_check_updates(self, enabled: bool) -> &'static str {
+        match (self, enabled) {
+            (Self::En, true) => "Auto-Check Updates: ON",
+            (Self::En, false) => "Auto-Check Updates: OFF",
+            (Self::Id, true) => "Cek Update Otomatis: AKTIF",
+            (Self::Id, false) => "Cek Update Otomatis: NONAKTIF",
+        }
+    }
+
     pub fn menu_zoom_in(self) -> &'static str {
         match self {
             Self::En => "Zoom In (Ctrl++)",
@@ -186,6 +202,13 @@ impl Language {
         }
     }
 
+    pub fn btn_update_now(self) -> &'static str {
+        match self {
+            Self::En => "Update",
+            Self::Id => "Perbarui",
+        }
+    }
+
     pub fn banner_language_switched(self) -> &'static str {
         match self {
             Self::En => "Language switched to English.",
@@ -218,6 +241,73 @@ impl Language {
         match self {
             Self::En => "Autostart on login disabled.",
             Self::Id => "Mulai otomatis saat login dinonaktifkan.",
+        }
+    }
+
+    pub fn banner_update_available(self, version: &str) -> String {
+        match self {
+            Self::En => format!("RustChat v{version} is available."),
+            Self::Id => format!("RustChat v{version} tersedia."),
+        }
+    }
+
+    pub fn banner_up_to_date(self, version: &str) -> String {
+        match self {
+            Self::En => format!("RustChat v{version} is up to date."),
+            Self::Id => format!("RustChat v{version} sudah versi terbaru."),
+        }
+    }
+
+    pub fn banner_checking_updates(self) -> &'static str {
+        match self {
+            Self::En => "Checking for updates...",
+            Self::Id => "Memeriksa pembaruan...",
+        }
+    }
+
+    pub fn banner_downloading_update(self, version: &str) -> String {
+        match self {
+            Self::En => format!("Downloading and verifying RustChat v{version}..."),
+            Self::Id => format!("Mengunduh dan memverifikasi RustChat v{version}..."),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn banner_update_installed_restart(self, version: &str) -> String {
+        match self {
+            Self::En => format!("RustChat v{version} installed. Restart RustChat to apply."),
+            Self::Id => {
+                format!("RustChat v{version} terpasang. Mulai ulang RustChat untuk menerapkan.")
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn banner_update_downloaded_manual(self, path: &Path) -> String {
+        match self {
+            Self::En => format!("Update verified and saved to {}", path.display()),
+            Self::Id => format!("Pembaruan terverifikasi dan tersimpan di {}", path.display()),
+        }
+    }
+
+    pub fn banner_update_failed(self, detail: &str) -> String {
+        match self {
+            Self::En => format!("Update failed: {detail}"),
+            Self::Id => format!("Pembaruan gagal: {detail}"),
+        }
+    }
+
+    pub fn banner_auto_check_updates_enabled(self) -> &'static str {
+        match self {
+            Self::En => "Automatic update checks enabled.",
+            Self::Id => "Cek pembaruan otomatis diaktifkan.",
+        }
+    }
+
+    pub fn banner_auto_check_updates_disabled(self) -> &'static str {
+        match self {
+            Self::En => "Automatic update checks disabled.",
+            Self::Id => "Cek pembaruan otomatis dinonaktifkan.",
         }
     }
 
@@ -629,6 +719,50 @@ mod tests {
             assert!(!en.banner_drop_read_failed().is_empty());
             assert!(!id.banner_drop_read_failed().is_empty());
             assert_ne!(en.banner_drop_read_failed(), id.banner_drop_read_failed());
+            assert_ne!(
+                en.banner_update_installed_restart("1.2.0"),
+                id.banner_update_installed_restart("1.2.0")
+            );
+            assert_ne!(
+                en.banner_update_downloaded_manual(Path::new("/tmp/rustchat.deb")),
+                id.banner_update_downloaded_manual(Path::new("/tmp/rustchat.deb"))
+            );
         }
+        assert_ne!(en.menu_check_updates(), id.menu_check_updates());
+        assert_ne!(
+            en.menu_auto_check_updates(true),
+            id.menu_auto_check_updates(true)
+        );
+        assert_ne!(
+            en.menu_auto_check_updates(false),
+            id.menu_auto_check_updates(false)
+        );
+        assert_ne!(
+            en.menu_auto_check_updates(true),
+            en.menu_auto_check_updates(false)
+        );
+        assert_ne!(en.btn_update_now(), id.btn_update_now());
+        assert_ne!(
+            en.banner_update_available("1.2.0"),
+            id.banner_update_available("1.2.0")
+        );
+        assert_ne!(en.banner_up_to_date("1.1.1"), id.banner_up_to_date("1.1.1"));
+        assert_ne!(en.banner_checking_updates(), id.banner_checking_updates());
+        assert_ne!(
+            en.banner_downloading_update("1.2.0"),
+            id.banner_downloading_update("1.2.0")
+        );
+        assert_ne!(
+            en.banner_update_failed("network"),
+            id.banner_update_failed("network")
+        );
+        assert_ne!(
+            en.banner_auto_check_updates_enabled(),
+            id.banner_auto_check_updates_enabled()
+        );
+        assert_ne!(
+            en.banner_auto_check_updates_disabled(),
+            id.banner_auto_check_updates_disabled()
+        );
     }
 }

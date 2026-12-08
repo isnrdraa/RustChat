@@ -142,6 +142,14 @@ pub fn topbar_html() -> &'static str {
     font-size: 11px;
     border-color: var(--bar-border);
   }
+  #status-close {
+    height: 20px;
+    width: 20px;
+    padding: 0;
+    font-size: 13px;
+    line-height: 1;
+    border-color: transparent;
+  }
   #modal-backdrop {
     display: none;
     position: fixed;
@@ -227,6 +235,7 @@ pub fn topbar_html() -> &'static str {
       <div id="status-pill">
         <span id="status-text"></span>
         <button id="status-open" type="button"></button>
+        <button id="status-close" type="button">&times;</button>
       </div>
       <button id="btn-reload" class="icon-btn" type="button">
         <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
@@ -263,6 +272,7 @@ pub fn topbar_html() -> &'static str {
 
   var currentModal = null;
   var statusTimer = null;
+  var currentStatusAction = null;
 
   function post(payload) {
     window.ipc.postMessage(JSON.stringify(payload));
@@ -275,8 +285,16 @@ pub fn topbar_html() -> &'static str {
   document.getElementById('btn-downloads').onclick = function() { post({ type: 'open_downloads' }); };
   document.getElementById('btn-menu').onclick = function() { post({ type: 'open_menu' }); };
   document.getElementById('status-open').onclick = function() {
-    post({ type: 'open_last_download' });
+    if (currentStatusAction === 'install_update') {
+      post({ type: 'install_update' });
+    } else {
+      post({ type: 'open_last_download' });
+      document.getElementById('status-pill').classList.remove('visible');
+    }
+  };
+  document.getElementById('status-close').onclick = function() {
     document.getElementById('status-pill').classList.remove('visible');
+    if (statusTimer) clearTimeout(statusTimer);
   };
 
   function closeModal() {
@@ -378,14 +396,18 @@ pub fn topbar_html() -> &'static str {
     if (state.statusMessage) {
       var pill = document.getElementById('status-pill');
       document.getElementById('status-text').textContent = state.statusMessage;
+      currentStatusAction = state.statusAction || (state.hasDownloadDir ? 'open_folder' : null);
       var openBtn = document.getElementById('status-open');
-      openBtn.textContent = state.openFolderLabel;
-      openBtn.style.display = state.hasDownloadDir ? 'inline-flex' : 'none';
+      openBtn.textContent = state.statusActionLabel || state.openFolderLabel;
+      openBtn.style.display = currentStatusAction ? 'inline-flex' : 'none';
+      document.getElementById('status-close').style.display = state.statusSticky ? 'inline-flex' : 'none';
       pill.classList.add('visible');
       if (statusTimer) clearTimeout(statusTimer);
-      statusTimer = setTimeout(function() {
-        pill.classList.remove('visible');
-      }, 5000);
+      if (!state.statusSticky) {
+        statusTimer = setTimeout(function() {
+          pill.classList.remove('visible');
+        }, 5000);
+      }
     }
   };
 

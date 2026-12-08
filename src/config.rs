@@ -71,6 +71,7 @@ pub struct AppConfig {
     pub language: Option<Language>,
     pub theme: ThemeMode,
     pub download_base_dir: Option<PathBuf>,
+    pub auto_check_updates: bool,
     pub window_width: i32,
     pub window_height: i32,
     pub profiles: Vec<Profile>,
@@ -83,6 +84,7 @@ impl Default for AppConfig {
             language: None,
             theme: ThemeMode::Light,
             download_base_dir: None,
+            auto_check_updates: true,
             window_width: DEFAULT_WINDOW_WIDTH,
             window_height: DEFAULT_WINDOW_HEIGHT,
             profiles: vec![Profile {
@@ -558,6 +560,7 @@ mod tests {
             window_height: 10,
             profiles: vec![],
             download_base_dir: None,
+            auto_check_updates: true,
         };
         cfg.normalize();
 
@@ -692,5 +695,26 @@ name = "Default"
             ..Default::default()
         };
         assert_eq!(custom_cfg.resolved_download_base_dir(), custom);
+    }
+
+    #[test]
+    fn test_auto_check_updates_default_and_toml_roundtrip() {
+        let minimal_toml = r#"
+active_profile_id = "default"
+[[profiles]]
+id = "default"
+name = "Default"
+"#;
+        let parsed_default: AppConfig = toml::from_str(minimal_toml).expect("deserialize minimal");
+        assert!(parsed_default.auto_check_updates);
+
+        let disabled_cfg = AppConfig {
+            auto_check_updates: false,
+            ..Default::default()
+        };
+        let toml_str = toml::to_string_pretty(&disabled_cfg).expect("serialize");
+        assert!(toml_str.contains("auto_check_updates = false"));
+        let parsed_disabled: AppConfig = toml::from_str(&toml_str).expect("deserialize");
+        assert!(!parsed_disabled.auto_check_updates);
     }
 }

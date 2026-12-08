@@ -3,6 +3,7 @@ use super::tray::{WindowsTray, TRAY_QUIT_ID, TRAY_TOGGLE_ID};
 use crate::config::{
     profile_data_dir, unique_download_path, AppConfig, ThemeMode,
 };
+use crate::updater::{self, UpdateCheckOutcome, UpdateInfo, UpdateInstallOutcome};
 use crate::web_common::{
     is_whatsapp_internal_url, parse_unread_count, privacy_blur_script, render_app_icon_rgba,
     send_desktop_notification, theme_sync_script, WHATSAPP_URL, WINDOWS_USER_AGENT,
@@ -39,6 +40,8 @@ const MENU_MOVE_RIGHT: &str = "menu.move_right";
 const MENU_CLEAR_CACHE: &str = "menu.clear_cache";
 const MENU_CHANGE_DOWNLOADS: &str = "menu.change_downloads";
 const MENU_AUTOSTART: &str = "menu.autostart";
+const MENU_CHECK_UPDATES: &str = "menu.check_updates";
+const MENU_AUTO_UPDATES: &str = "menu.auto_updates";
 const MENU_ZOOM_IN: &str = "menu.zoom_in";
 const MENU_ZOOM_OUT: &str = "menu.zoom_out";
 const MENU_ZOOM_RESET: &str = "menu.zoom_reset";
@@ -64,6 +67,11 @@ pub enum AppEvent {
     TrayQuit,
     MenuAction(String),
     NotificationClicked(String),
+    UpdateCheckFinished {
+        outcome: UpdateCheckOutcome,
+        silent: bool,
+    },
+    UpdateInstallFinished(UpdateInstallOutcome),
 }
 
 #[derive(Deserialize)]
@@ -79,6 +87,7 @@ enum TopbarMessage {
     ToggleTheme,
     OpenDownloads,
     OpenLastDownload,
+    InstallUpdate,
     OpenMenu,
     ModalExpand { open: bool },
     TopbarReady,
@@ -108,6 +117,8 @@ struct AppState {
     privacy_blur: bool,
     modal_open: bool,
     last_download_dir: Option<PathBuf>,
+    pending_update: Option<UpdateInfo>,
+    update_in_progress: bool,
     tray: Option<WindowsTray>,
     proxy: EventLoopProxy<AppEvent>,
     enable_devtools: bool,
@@ -211,13 +222,27 @@ pub fn run(opts: CliOptions) -> ExitCode {
         privacy_blur: false,
         modal_open: false,
         last_download_dir: None,
+        pending_update: None,
+        update_in_progress: false,
         tray,
-        proxy,
+        proxy: proxy.clone(),
         enable_devtools: opts.enable_devtools,
     };
 
     select_profile(&mut state, &active_id);
     push_topbar_state(&state, None, false);
+
+    if state.config.borrow().auto_check_updates {
+        let upd_proxy = proxy;
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let outcome = updater::check_for_update();
+            let _ = upd_proxy.send_event(AppEvent::UpdateCheckFinished {
+                outcome,
+                silent: true,
+            });
+        });
+    }
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -300,6 +325,30 @@ pub fn run(opts: CliOptions) -> ExitCode {
                     if exists {
                         select_profile(&mut state, &profile_id);
                         push_topbar_state(&state, None, false);
+                    }
+                }
+                AppEvent::UpdateCheckFinished { outcome, silent } => {
+                    handle_update_check_finished(&mut state, outcome, silent);
+                }
+                AppEvent::UpdateInstallFinished(outcome) => {
+                    state.update_in_progress = false;
+                    match outcome {
+                        UpdateInstallOutcome::WindowsInstallerLaunched => {
+                            save_window_size(&state);
+                            *control_flow = ControlFlow::Exit;
+                        }
+                        UpdateInstallOutcome::OpenReleasePage(url) => {
+                            open_external_url(&url);
+                            push_topbar_state(&state, None, false);
+                        }
+                        UpdateInstallOutcome::Failed(err) => {
+                            let msg = state
+                                .config
+                                .borrow()
+                                .resolved_language()
+                                .banner_update_failed(&err);
+                            push_topbar_state(&state, Some(&msg), false);
+                        }
                     }
                 }
             },
@@ -671,6 +720,7 @@ fn handle_topbar_ipc(state: &mut AppState, raw: &str) {
                 open_directory(dir);
             }
         }
+        TopbarMessage::InstallUpdate => start_update_install(state),
         TopbarMessage::OpenMenu => show_popup_menu(state),
         TopbarMessage::ModalExpand { open } => {
             state.modal_open = open;
@@ -826,6 +876,8 @@ fn handle_menu_action(state: &mut AppState, id: &str) {
         MENU_CLEAR_CACHE => clear_active_profile_cache(state),
         MENU_CHANGE_DOWNLOADS => choose_downloads_folder(state),
         MENU_AUTOSTART => toggle_autostart(state),
+        MENU_CHECK_UPDATES => trigger_update_check(state, false),
+        MENU_AUTO_UPDATES => toggle_auto_check_updates(state),
         MENU_ZOOM_IN => adjust_zoom(state, 0.1),
         MENU_ZOOM_OUT => adjust_zoom(state, -0.1),
         MENU_ZOOM_RESET => reset_zoom(state),
@@ -963,6 +1015,18 @@ fn show_popup_menu(state: &AppState) {
         true,
         None,
     );
+    let check_updates = MenuItem::with_id(
+        MenuId::new(MENU_CHECK_UPDATES),
+        lang.menu_check_updates(),
+        true,
+        None,
+    );
+    let auto_updates = MenuItem::with_id(
+        MenuId::new(MENU_AUTO_UPDATES),
+        lang.menu_auto_check_updates(state.config.borrow().auto_check_updates),
+        true,
+        None,
+    );
     let sep2 = PredefinedMenuItem::separator();
     let zoom_in = MenuItem::with_id(MenuId::new(MENU_ZOOM_IN), lang.menu_zoom_in(), true, None);
     let zoom_out = MenuItem::with_id(MenuId::new(MENU_ZOOM_OUT), lang.menu_zoom_out(), true, None);
@@ -980,6 +1044,8 @@ fn show_popup_menu(state: &AppState) {
         &sep1,
         &change_downloads,
         &autostart,
+        &check_updates,
+        &auto_updates,
         &sep2,
         &zoom_in,
         &zoom_out,
@@ -1081,7 +1147,28 @@ fn show_error_modal(state: &mut AppState, message: &str) {
     );
 }
 
+struct TopbarStatus<'a> {
+    message: &'a str,
+    action: Option<&'a str>,
+    action_label: Option<&'a str>,
+    sticky: bool,
+}
+
 fn push_topbar_state(state: &AppState, status_msg: Option<&str>, has_download_dir: bool) {
+    let status = status_msg.map(|msg| TopbarStatus {
+        message: msg,
+        action: if has_download_dir {
+            Some("open_folder")
+        } else {
+            None
+        },
+        action_label: None,
+        sticky: false,
+    });
+    push_topbar_status(state, status);
+}
+
+fn push_topbar_status(state: &AppState, status: Option<TopbarStatus<'_>>) {
     let cfg = state.config.borrow();
     let lang = cfg.resolved_language();
     let profiles: Vec<_> = cfg
@@ -1097,12 +1184,27 @@ fn push_topbar_state(state: &AppState, status_msg: Option<&str>, has_download_di
         })
         .collect();
 
+    let (status_msg, status_action, status_action_label, status_sticky, has_download_dir) =
+        match status {
+            Some(s) => (
+                Some(s.message),
+                s.action,
+                s.action_label,
+                s.sticky,
+                s.action == Some("open_folder"),
+            ),
+            None => (None, None, None, false, false),
+        };
+
     let payload = json!({
         "dark": cfg.theme.is_dark(),
         "privacyBlur": state.privacy_blur,
         "activeId": cfg.active_profile_id,
         "profiles": profiles,
         "statusMessage": status_msg,
+        "statusAction": status_action,
+        "statusActionLabel": status_action_label,
+        "statusSticky": status_sticky,
         "hasDownloadDir": has_download_dir,
         "openFolderLabel": lang.btn_open_folder(),
         "tooltips": {
@@ -1125,6 +1227,114 @@ fn push_topbar_state(state: &AppState, status_msg: Option<&str>, has_download_di
 
     let js = format!("window.rustchatUpdate({payload});");
     let _ = state.topbar_webview.evaluate_script(&js);
+}
+
+fn trigger_update_check(state: &mut AppState, silent: bool) {
+    if state.update_in_progress {
+        return;
+    }
+    state.update_in_progress = true;
+    if !silent {
+        let lang = state.config.borrow().resolved_language();
+        push_topbar_status(
+            state,
+            Some(TopbarStatus {
+                message: lang.banner_checking_updates(),
+                action: None,
+                action_label: None,
+                sticky: true,
+            }),
+        );
+    }
+    let proxy = state.proxy.clone();
+    std::thread::spawn(move || {
+        let outcome = updater::check_for_update();
+        let _ = proxy.send_event(AppEvent::UpdateCheckFinished { outcome, silent });
+    });
+}
+
+fn handle_update_check_finished(
+    state: &mut AppState,
+    outcome: UpdateCheckOutcome,
+    silent: bool,
+) {
+    state.update_in_progress = false;
+    let lang = state.config.borrow().resolved_language();
+    match outcome {
+        UpdateCheckOutcome::Available(info) => {
+            let msg = lang.banner_update_available(&info.version);
+            state.pending_update = Some(info);
+            push_topbar_status(
+                state,
+                Some(TopbarStatus {
+                    message: &msg,
+                    action: Some("install_update"),
+                    action_label: Some(lang.btn_update_now()),
+                    sticky: true,
+                }),
+            );
+        }
+        UpdateCheckOutcome::UpToDate { current } => {
+            state.pending_update = None;
+            if !silent {
+                let msg = lang.banner_up_to_date(&current);
+                push_topbar_state(state, Some(&msg), false);
+            }
+        }
+        UpdateCheckOutcome::Failed(err) => {
+            if !silent {
+                let msg = lang.banner_update_failed(&err);
+                push_topbar_state(state, Some(&msg), false);
+            }
+        }
+    }
+}
+
+fn start_update_install(state: &mut AppState) {
+    if state.update_in_progress {
+        return;
+    }
+    let Some(info) = state.pending_update.clone() else {
+        return;
+    };
+    state.update_in_progress = true;
+    let lang = state.config.borrow().resolved_language();
+    let msg = lang.banner_downloading_update(&info.version);
+    push_topbar_status(
+        state,
+        Some(TopbarStatus {
+            message: &msg,
+            action: None,
+            action_label: None,
+            sticky: true,
+        }),
+    );
+
+    let proxy = state.proxy.clone();
+    std::thread::spawn(move || {
+        let outcome = updater::download_and_install_update(&info);
+        let _ = proxy.send_event(AppEvent::UpdateInstallFinished(outcome));
+    });
+}
+
+fn toggle_auto_check_updates(state: &mut AppState) {
+    let (lang, next, save_res) = {
+        let mut cfg = state.config.borrow_mut();
+        cfg.auto_check_updates = !cfg.auto_check_updates;
+        let next = cfg.auto_check_updates;
+        let lang = cfg.resolved_language();
+        (lang, next, cfg.save())
+    };
+    if let Err(err) = save_res {
+        show_error_modal(state, &err.localized(lang));
+        return;
+    }
+    let msg = if next {
+        lang.banner_auto_check_updates_enabled()
+    } else {
+        lang.banner_auto_check_updates_disabled()
+    };
+    push_topbar_state(state, Some(msg), false);
 }
 
 fn sync_window_title_and_tray(state: &mut AppState) {

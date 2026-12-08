@@ -4,6 +4,7 @@ mod autostart;
 mod config;
 mod i18n;
 mod platform;
+mod updater;
 mod web_common;
 
 use i18n::Language;

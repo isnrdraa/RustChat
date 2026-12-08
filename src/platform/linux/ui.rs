@@ -1,9 +1,10 @@
 use crate::config::{AppConfig, ThemeMode};
 use crate::i18n::Language;
+use crate::updater::{self, UpdateCheckOutcome, UpdateInfo, UpdateInstallOutcome};
 use super::tray::{TrayCommand, TrayHandle};
 use super::webview::{
     apply_webview_privacy_blur, apply_webview_theme, clear_webview_cache, create_profile_webview,
-    open_directory,
+    open_directory, open_external_url,
 };
 use gdk::prelude::*;
 use gtk::prelude::*;
@@ -31,11 +32,14 @@ struct TranslatableWidgets {
     clear_cache_item: gtk::ModelButton,
     change_downloads_item: gtk::ModelButton,
     autostart_item: gtk::ModelButton,
+    check_updates_item: gtk::ModelButton,
+    auto_updates_item: gtk::ModelButton,
     zoom_in_item: gtk::ModelButton,
     zoom_out_item: gtk::ModelButton,
     zoom_reset_item: gtk::ModelButton,
     lang_item: gtk::ModelButton,
     open_folder_btn: Option<gtk::Button>,
+    update_now_btn: Option<gtk::Button>,
 }
 
 struct UiState {
@@ -51,6 +55,8 @@ struct UiState {
     info_label: gtk::Label,
     info_generation: u64,
     last_download_dir: Rc<RefCell<Option<PathBuf>>>,
+    pending_update: Rc<RefCell<Option<UpdateInfo>>>,
+    update_in_progress: Rc<Cell<bool>>,
     widgets: TranslatableWidgets,
     tray: Option<TrayHandle>,
     privacy_blur: Rc<Cell<bool>>,
@@ -127,6 +133,8 @@ pub fn build_ui(
     let sep1 = gtk::Separator::new(gtk::Orientation::Horizontal);
     let change_downloads_item = gtk::ModelButton::new();
     let autostart_item = gtk::ModelButton::new();
+    let check_updates_item = gtk::ModelButton::new();
+    let auto_updates_item = gtk::ModelButton::new();
     let sep2 = gtk::Separator::new(gtk::Orientation::Horizontal);
     let zoom_in_item = gtk::ModelButton::new();
     let zoom_out_item = gtk::ModelButton::new();
@@ -142,6 +150,8 @@ pub fn build_ui(
     popover_box.pack_start(&sep1, false, false, 4);
     popover_box.pack_start(&change_downloads_item, false, false, 0);
     popover_box.pack_start(&autostart_item, false, false, 0);
+    popover_box.pack_start(&check_updates_item, false, false, 0);
+    popover_box.pack_start(&auto_updates_item, false, false, 0);
     popover_box.pack_start(&sep2, false, false, 4);
     popover_box.pack_start(&zoom_in_item, false, false, 0);
     popover_box.pack_start(&zoom_out_item, false, false, 0);
@@ -176,6 +186,11 @@ pub fn build_ui(
         btn.set_no_show_all(true);
         btn.show();
     }
+    let update_now_btn = info_bar.add_button("", gtk::ResponseType::Other(2));
+    if let Some(ref btn) = update_now_btn {
+        btn.set_no_show_all(true);
+        btn.hide();
+    }
 
     let main_vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
     main_vbox.pack_start(&stack, true, true, 0);
@@ -197,11 +212,14 @@ pub fn build_ui(
         clear_cache_item: clear_cache_item.clone(),
         change_downloads_item: change_downloads_item.clone(),
         autostart_item: autostart_item.clone(),
+        check_updates_item: check_updates_item.clone(),
+        auto_updates_item: auto_updates_item.clone(),
         zoom_in_item: zoom_in_item.clone(),
         zoom_out_item: zoom_out_item.clone(),
         zoom_reset_item: zoom_reset_item.clone(),
         lang_item: lang_item.clone(),
         open_folder_btn,
+        update_now_btn,
     };
 
     let css_provider = gtk::CssProvider::new();
@@ -242,6 +260,8 @@ pub fn build_ui(
         info_label,
         info_generation: 0,
         last_download_dir: Rc::new(RefCell::new(None)),
+        pending_update: Rc::new(RefCell::new(None)),
+        update_in_progress: Rc::new(Cell::new(false)),
         widgets,
         tray: tray_handle,
         privacy_blur,
@@ -370,6 +390,24 @@ pub fn build_ui(
     {
         let state = Rc::clone(&state);
         let popover = popover.clone();
+        check_updates_item.connect_clicked(move |_| {
+            popover.popdown();
+            trigger_update_check(&state, false);
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        let popover = popover.clone();
+        auto_updates_item.connect_clicked(move |_| {
+            popover.popdown();
+            toggle_auto_check_updates(&state);
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        let popover = popover.clone();
         zoom_in_item.connect_clicked(move |_| {
             popover.popdown();
             adjust_active_zoom(&state, 0.1);
@@ -417,6 +455,10 @@ pub fn build_ui(
     {
         let state = Rc::clone(&state);
         info_bar.connect_response(move |bar, resp| {
+            if resp == gtk::ResponseType::Other(2) {
+                start_update_install(&state);
+                return;
+            }
             if resp == gtk::ResponseType::Apply {
                 let maybe_dir = state.borrow().last_download_dir.borrow().clone();
                 if let Some(dir) = maybe_dir {
@@ -499,18 +541,29 @@ pub fn build_ui(
         });
     }
 
-    let tray_active = state.borrow().tray.is_some();
+    let (tray_active, auto_check_updates) = {
+        let st = state.borrow();
+        let auto = st.config.borrow().auto_check_updates;
+        (st.tray.is_some(), auto)
+    };
+    if auto_check_updates {
+        let state_upd = Rc::clone(&state);
+        glib::timeout_add_seconds_local_once(3, move || {
+            trigger_update_check(&state_upd, true);
+        });
+    }
     (window, tray_active)
 }
 
 fn apply_language(state: &Rc<RefCell<UiState>>) {
-    let (lang, theme, blur_enabled, widgets, tray) = {
+    let (lang, theme, blur_enabled, auto_check_updates, widgets, tray) = {
         let st = state.borrow();
         let cfg = st.config.borrow();
         (
             cfg.resolved_language(),
             cfg.theme,
             st.privacy_blur.get(),
+            cfg.auto_check_updates,
             st.widgets.clone(),
             st.tray.clone(),
         )
@@ -548,6 +601,12 @@ fn apply_language(state: &Rc<RefCell<UiState>>) {
     widgets
         .autostart_item
         .set_label(lang.menu_autostart(crate::autostart::is_enabled()));
+    widgets
+        .check_updates_item
+        .set_label(lang.menu_check_updates());
+    widgets
+        .auto_updates_item
+        .set_label(lang.menu_auto_check_updates(auto_check_updates));
     widgets.zoom_in_item.set_label(lang.menu_zoom_in());
     widgets.zoom_out_item.set_label(lang.menu_zoom_out());
     widgets.zoom_reset_item.set_label(lang.menu_zoom_reset());
@@ -555,6 +614,9 @@ fn apply_language(state: &Rc<RefCell<UiState>>) {
 
     if let Some(ref btn) = widgets.open_folder_btn {
         btn.set_label(lang.btn_open_folder());
+    }
+    if let Some(ref btn) = widgets.update_now_btn {
+        btn.set_label(lang.btn_update_now());
     }
 }
 
@@ -1474,7 +1536,17 @@ fn handle_tray_command(
 }
 
 fn show_info_banner(state: &Rc<RefCell<UiState>>, message: &str, dir: Option<PathBuf>) {
-    let (info_bar, generation, open_folder_btn, has_dir) = {
+    show_banner_with_options(state, message, dir, false, true);
+}
+
+fn show_banner_with_options(
+    state: &Rc<RefCell<UiState>>,
+    message: &str,
+    dir: Option<PathBuf>,
+    show_update_btn: bool,
+    auto_hide: bool,
+) {
+    let (info_bar, generation, open_folder_btn, update_now_btn, has_dir) = {
         let mut st = state.borrow_mut();
         st.info_generation = st.info_generation.wrapping_add(1);
         let has_dir = dir.is_some();
@@ -1484,6 +1556,7 @@ fn show_info_banner(state: &Rc<RefCell<UiState>>, message: &str, dir: Option<Pat
             st.info_bar.clone(),
             st.info_generation,
             st.widgets.open_folder_btn.clone(),
+            st.widgets.update_now_btn.clone(),
             has_dir,
         )
     };
@@ -1495,14 +1568,23 @@ fn show_info_banner(state: &Rc<RefCell<UiState>>, message: &str, dir: Option<Pat
             btn.hide();
         }
     }
+    if let Some(btn) = update_now_btn {
+        if show_update_btn {
+            btn.show();
+        } else {
+            btn.hide();
+        }
+    }
     info_bar.show();
 
-    let state_clone = Rc::clone(state);
-    glib::timeout_add_seconds_local_once(5, move || {
-        if state_clone.borrow().info_generation == generation {
-            info_bar.hide();
-        }
-    });
+    if auto_hide {
+        let state_clone = Rc::clone(state);
+        glib::timeout_add_seconds_local_once(5, move || {
+            if state_clone.borrow().info_generation == generation {
+                info_bar.hide();
+            }
+        });
+    }
 }
 
 fn active_webview(state: &Rc<RefCell<UiState>>) -> Option<WebView> {
@@ -1919,6 +2001,151 @@ fn toggle_autostart(state: &Rc<RefCell<UiState>>) {
         }
         Err(err) => show_error_dialog(&parent, &err),
     }
+}
+
+fn trigger_update_check(state: &Rc<RefCell<UiState>>, silent: bool) {
+    let (in_progress_rc, lang) = {
+        let st = state.borrow();
+        let lang = st.config.borrow().resolved_language();
+        (Rc::clone(&st.update_in_progress), lang)
+    };
+    if in_progress_rc.get() {
+        return;
+    }
+    in_progress_rc.set(true);
+
+    if !silent {
+        show_banner_with_options(state, lang.banner_checking_updates(), None, false, false);
+    }
+
+    let (tx, rx) = async_channel::bounded::<UpdateCheckOutcome>(1);
+    std::thread::spawn(move || {
+        let _ = tx.send_blocking(updater::check_for_update());
+    });
+
+    let state_clone = Rc::clone(state);
+    glib::MainContext::default().spawn_local(async move {
+        let outcome = rx.recv().await;
+        let (lang, pending_rc, in_progress_rc) = {
+            let st = state_clone.borrow();
+            let lang = st.config.borrow().resolved_language();
+            (
+                lang,
+                Rc::clone(&st.pending_update),
+                Rc::clone(&st.update_in_progress),
+            )
+        };
+        in_progress_rc.set(false);
+
+        let Ok(outcome) = outcome else {
+            return;
+        };
+
+        match outcome {
+            UpdateCheckOutcome::Available(info) => {
+                let msg = lang.banner_update_available(&info.version);
+                *pending_rc.borrow_mut() = Some(info);
+                show_banner_with_options(&state_clone, &msg, None, true, false);
+            }
+            UpdateCheckOutcome::UpToDate { current } => {
+                *pending_rc.borrow_mut() = None;
+                if !silent {
+                    let msg = lang.banner_up_to_date(&current);
+                    show_info_banner(&state_clone, &msg, None);
+                }
+            }
+            UpdateCheckOutcome::Failed(err) => {
+                if !silent {
+                    let msg = lang.banner_update_failed(&err);
+                    show_info_banner(&state_clone, &msg, None);
+                }
+            }
+        }
+    });
+}
+
+fn start_update_install(state: &Rc<RefCell<UiState>>) {
+    let (info, lang, in_progress_rc) = {
+        let st = state.borrow();
+        let info = st.pending_update.borrow().clone();
+        let lang = st.config.borrow().resolved_language();
+        (info, lang, Rc::clone(&st.update_in_progress))
+    };
+
+    let Some(info) = info else {
+        return;
+    };
+    if in_progress_rc.get() {
+        return;
+    }
+    in_progress_rc.set(true);
+
+    let dl_msg = lang.banner_downloading_update(&info.version);
+    show_banner_with_options(state, &dl_msg, None, false, false);
+
+    let (tx, rx) = async_channel::bounded::<UpdateInstallOutcome>(1);
+    std::thread::spawn(move || {
+        let _ = tx.send_blocking(updater::download_and_install_update(&info));
+    });
+
+    let state_clone = Rc::clone(state);
+    glib::MainContext::default().spawn_local(async move {
+        let outcome = rx.recv().await;
+        let (lang, in_progress_rc) = {
+            let st = state_clone.borrow();
+            let lang = st.config.borrow().resolved_language();
+            (lang, Rc::clone(&st.update_in_progress))
+        };
+        in_progress_rc.set(false);
+
+        let Ok(outcome) = outcome else {
+            return;
+        };
+
+        match outcome {
+            UpdateInstallOutcome::LinuxPackageInstalled { version } => {
+                let msg = lang.banner_update_installed_restart(&version);
+                show_banner_with_options(&state_clone, &msg, None, false, false);
+            }
+            UpdateInstallOutcome::LinuxManualInstall { file_path } => {
+                let folder = file_path.parent().map(PathBuf::from);
+                let msg = lang.banner_update_downloaded_manual(&file_path);
+                show_banner_with_options(&state_clone, &msg, folder, false, false);
+            }
+            UpdateInstallOutcome::OpenReleasePage(url) => {
+                open_external_url(&url);
+                state_clone.borrow().info_bar.hide();
+            }
+            UpdateInstallOutcome::Failed(err) => {
+                let msg = lang.banner_update_failed(&err);
+                show_info_banner(&state_clone, &msg, None);
+            }
+        }
+    });
+}
+
+fn toggle_auto_check_updates(state: &Rc<RefCell<UiState>>) {
+    let (parent, lang, enabled, save_res) = {
+        let st = state.borrow();
+        let mut cfg = st.config.borrow_mut();
+        cfg.auto_check_updates = !cfg.auto_check_updates;
+        let next = cfg.auto_check_updates;
+        let lang = cfg.resolved_language();
+        (st.window.clone(), lang, next, cfg.save())
+    };
+
+    if let Err(err) = save_res {
+        show_error_dialog(&parent, &err.localized(lang));
+        return;
+    }
+
+    apply_language(state);
+    let msg = if enabled {
+        lang.banner_auto_check_updates_enabled()
+    } else {
+        lang.banner_auto_check_updates_disabled()
+    };
+    show_info_banner(state, msg, None);
 }
 
 #[cfg(test)]
