@@ -12,7 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 use webkit2gtk::{
     CacheModel, CookieAcceptPolicy, CookieManagerExt, CookiePersistentStorage,
     DeviceInfoPermissionRequest, DownloadExt, HardwareAccelerationPolicy, LoadEvent,
@@ -341,21 +341,60 @@ fn attach_file_drop_handler(
     webview.drag_dest_add_uri_targets();
 
     let drop_coords = Rc::new(Cell::new((0i32, 0i32)));
+    let drag_active = Rc::new(Cell::new(false));
+    let drop_pending = Rc::new(Cell::new(false));
 
-    webview.connect_drag_motion(move |wv, context, _x, _y, time| {
-        if is_external_file_drag(context).is_some() {
-            context.drag_status(gdk::DragAction::COPY, time);
-            wv.stop_signal_emission_by_name("drag-motion");
-            true
-        } else {
-            false
-        }
-    });
+    {
+        let drag_active = Rc::clone(&drag_active);
+        let drop_pending = Rc::clone(&drop_pending);
+        webview.connect_drag_motion(move |wv, context, x, y, time| {
+            if is_external_file_drag(context).is_some() {
+                context.drag_status(gdk::DragAction::COPY, time);
+                wv.stop_signal_emission_by_name("drag-motion");
+                if !drag_active.get() {
+                    drag_active.set(true);
+                    drop_pending.set(false);
+                    wv.run_javascript(&drag_hover_script(true, x, y), gio::Cancellable::NONE, |_| {});
+                }
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    {
+        let drag_active = Rc::clone(&drag_active);
+        let drop_pending = Rc::clone(&drop_pending);
+        webview.connect_drag_leave(move |wv, context, _time| {
+            if context.drag_get_source_widget().is_none() && drag_active.get() {
+                drag_active.set(false);
+                wv.stop_signal_emission_by_name("drag-leave");
+                let wv = wv.clone();
+                let drag_active = Rc::clone(&drag_active);
+                let drop_pending = Rc::clone(&drop_pending);
+                // GTK3 emits drag-leave right before drag-drop; delay cleanup so drops aren't disrupted.
+                glib::timeout_add_local_once(Duration::from_millis(150), move || {
+                    if !drag_active.get() && !drop_pending.get() {
+                        wv.run_javascript(
+                            &drag_hover_script(false, 0, 0),
+                            gio::Cancellable::NONE,
+                            |_| {},
+                        );
+                    }
+                });
+            }
+        });
+    }
 
     {
         let drop_coords = Rc::clone(&drop_coords);
+        let drag_active = Rc::clone(&drag_active);
+        let drop_pending = Rc::clone(&drop_pending);
         webview.connect_drag_drop(move |wv, context, x, y, time| {
             if let Some(uri_target) = is_external_file_drag(context) {
+                drop_pending.set(true);
+                drag_active.set(false);
                 drop_coords.set((x, y));
                 wv.drag_get_data(context, &uri_target, time);
                 wv.stop_signal_emission_by_name("drag-drop");
@@ -366,76 +405,107 @@ fn attach_file_drop_handler(
         });
     }
 
-    webview.connect_drag_data_received(move |wv, context, x, y, selection_data, _info, time| {
-        if context.drag_get_source_widget().is_some() {
-            return;
-        }
-        let is_uri_data = selection_data.data_type().name().as_str() == "text/uri-list"
-            || !selection_data.uris().is_empty();
-        if !is_uri_data {
-            return;
-        }
-
-        wv.stop_signal_emission_by_name("drag-data-received");
-
-        let uris: Vec<String> = {
-            let g_uris = selection_data.uris();
-            if !g_uris.is_empty() {
-                g_uris.into_iter().map(|u| u.to_string()).collect()
-            } else {
-                let raw = String::from_utf8_lossy(&selection_data.data()).into_owned();
-                parse_uri_list(&raw)
-            }
-        };
-
-        let paths: Vec<PathBuf> = uris
-            .into_iter()
-            .filter_map(|uri| glib::filename_from_uri(&uri).ok().map(|(p, _)| p))
-            .filter(|p| p.is_file())
-            .collect();
-
-        context.drag_finish(!paths.is_empty(), false, time);
-        if paths.is_empty() {
-            return;
-        }
-
-        let (drop_x, drop_y) = if x != 0 || y != 0 {
-            (x, y)
-        } else {
-            drop_coords.get()
-        };
-
-        let (tx, rx) = async_channel::bounded::<Result<Vec<DroppedFilePayload>, DropReadError>>(1);
-        std::thread::spawn(move || {
-            let res = read_dropped_files(&paths);
-            let _ = tx.send_blocking(res);
-        });
-
-        let wv = wv.clone();
-        let config = Rc::clone(&config);
-        let on_status = Rc::clone(&on_status);
-        glib::MainContext::default().spawn_local(async move {
-            let Ok(res) = rx.recv().await else {
+    {
+        let drop_coords = Rc::clone(&drop_coords);
+        let drop_pending = Rc::clone(&drop_pending);
+        webview.connect_drag_data_received(move |wv, context, x, y, selection_data, _info, time| {
+            if context.drag_get_source_widget().is_some() {
                 return;
+            }
+            let is_uri_data = selection_data.data_type().name().as_str() == "text/uri-list"
+                || !selection_data.uris().is_empty();
+            if !is_uri_data {
+                return;
+            }
+
+            wv.stop_signal_emission_by_name("drag-data-received");
+
+            let uris: Vec<String> = {
+                let g_uris = selection_data.uris();
+                if !g_uris.is_empty() {
+                    g_uris.into_iter().map(|u| u.to_string()).collect()
+                } else {
+                    let raw = String::from_utf8_lossy(&selection_data.data()).into_owned();
+                    parse_uri_list(&raw)
+                }
             };
-            match res {
-                Ok(payloads) => {
-                    if !payloads.is_empty() {
-                        let script = file_drop_script(&payloads, drop_x, drop_y);
-                        wv.run_javascript(&script, gio::Cancellable::NONE, |_| {});
+
+            let paths: Vec<PathBuf> = uris
+                .into_iter()
+                .filter_map(|uri| glib::filename_from_uri(&uri).ok().map(|(p, _)| p))
+                .filter(|p| p.is_file())
+                .collect();
+
+            context.drag_finish(!paths.is_empty(), false, time);
+            if paths.is_empty() {
+                drop_pending.set(false);
+                wv.run_javascript(&drag_hover_script(false, 0, 0), gio::Cancellable::NONE, |_| {});
+                return;
+            }
+
+            let (drop_x, drop_y) = if x != 0 || y != 0 {
+                (x, y)
+            } else {
+                drop_coords.get()
+            };
+
+            let (tx, rx) =
+                async_channel::bounded::<Result<Vec<DroppedFilePayload>, DropReadError>>(1);
+            std::thread::spawn(move || {
+                let res = read_dropped_files(&paths);
+                let _ = tx.send_blocking(res);
+            });
+
+            let wv = wv.clone();
+            let config = Rc::clone(&config);
+            let on_status = Rc::clone(&on_status);
+            let drop_pending = Rc::clone(&drop_pending);
+            glib::MainContext::default().spawn_local(async move {
+                let res = rx.recv().await;
+                drop_pending.set(false);
+                let Ok(res) = res else {
+                    wv.run_javascript(
+                        &drag_hover_script(false, 0, 0),
+                        gio::Cancellable::NONE,
+                        |_| {},
+                    );
+                    return;
+                };
+                match res {
+                    Ok(payloads) => {
+                        if !payloads.is_empty() {
+                            let script = file_drop_script(&payloads, drop_x, drop_y);
+                            wv.run_javascript(&script, gio::Cancellable::NONE, |_| {});
+                        } else {
+                            wv.run_javascript(
+                                &drag_hover_script(false, 0, 0),
+                                gio::Cancellable::NONE,
+                                |_| {},
+                            );
+                        }
+                    }
+                    Err(DropReadError::TooLarge) => {
+                        wv.run_javascript(
+                            &drag_hover_script(false, 0, 0),
+                            gio::Cancellable::NONE,
+                            |_| {},
+                        );
+                        let lang = config.borrow().resolved_language();
+                        on_status(lang.banner_drop_too_large(MAX_DROP_TOTAL_MB), None);
+                    }
+                    Err(DropReadError::ReadFailed) => {
+                        wv.run_javascript(
+                            &drag_hover_script(false, 0, 0),
+                            gio::Cancellable::NONE,
+                            |_| {},
+                        );
+                        let lang = config.borrow().resolved_language();
+                        on_status(lang.banner_drop_read_failed().to_string(), None);
                     }
                 }
-                Err(DropReadError::TooLarge) => {
-                    let lang = config.borrow().resolved_language();
-                    on_status(lang.banner_drop_too_large(MAX_DROP_TOTAL_MB), None);
-                }
-                Err(DropReadError::ReadFailed) => {
-                    let lang = config.borrow().resolved_language();
-                    on_status(lang.banner_drop_read_failed().to_string(), None);
-                }
-            }
+            });
         });
-    });
+    }
 }
 
 fn read_dropped_files(paths: &[PathBuf]) -> Result<Vec<DroppedFilePayload>, DropReadError> {
@@ -535,6 +605,93 @@ fn escape_js_string(s: &str) -> String {
     out
 }
 
+fn drag_hover_script(entering: bool, x: i32, y: i32) -> String {
+    if entering {
+        format!(
+            r#"(function() {{
+  try {{
+    if (typeof DataTransfer === 'undefined') return;
+    var vw = window.innerWidth || 800;
+    var vh = window.innerHeight || 600;
+    var dropX = Math.max(0, Math.min(vw - 1, {x}));
+    var dropY = Math.max(0, Math.min(vh - 1, {y}));
+    var mainEl = document.querySelector('#main');
+    if (mainEl) {{
+      var mr = mainEl.getBoundingClientRect();
+      if (mr.width > 0 && mr.height > 0 && (dropX < mr.left || dropX > mr.right || dropY < mr.top || dropY > mr.bottom)) {{
+        dropX = Math.round(mr.left + mr.width / 2);
+        dropY = Math.round(mr.top + mr.height / 2);
+      }}
+    }}
+    var target = document.elementFromPoint(dropX, dropY);
+    if (target && target.closest && target.closest('#side') && mainEl) {{
+      target = mainEl;
+    }}
+    target = target || mainEl || document.querySelector('#app') || document.body;
+    if (!target) return;
+    window.__rustchatBeforeOverlayEl = target;
+    var dt = new DataTransfer();
+    dt.items.add(new File([], 'drag', {{ type: 'application/octet-stream' }}));
+    function makeDrag(type) {{
+      var ev;
+      try {{
+        ev = new DragEvent(type, {{
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          clientX: dropX,
+          clientY: dropY,
+          dataTransfer: dt
+        }});
+      }} catch (_) {{
+        ev = new Event(type, {{ bubbles: true, cancelable: true }});
+      }}
+      if (!ev.dataTransfer || !ev.dataTransfer.files || ev.dataTransfer.files.length === 0) {{
+        try {{
+          Object.defineProperty(ev, 'dataTransfer', {{ value: dt }});
+        }} catch (_) {{}}
+      }}
+      return ev;
+    }}
+    target.dispatchEvent(makeDrag('dragenter'));
+    target.dispatchEvent(makeDrag('dragover'));
+  }} catch (_) {{}}
+}})();"#
+        )
+    } else {
+        r#"(function() {
+  try {
+    var prev = window.__rustchatBeforeOverlayEl;
+    window.__rustchatBeforeOverlayEl = null;
+    var mainEl = document.querySelector('#main');
+    var topEl = null;
+    if (mainEl) {
+      var mr = mainEl.getBoundingClientRect();
+      if (mr.width > 0 && mr.height > 0) {
+        topEl = document.elementFromPoint(
+          Math.round(mr.left + mr.width / 2),
+          Math.round(mr.top + mr.height / 2)
+        );
+      }
+    }
+    var seen = [];
+    [topEl, prev, mainEl, document.body, document].forEach(function(el) {
+      if (!el || seen.indexOf(el) !== -1) return;
+      seen.push(el);
+      var ev;
+      try {
+        ev = new DragEvent('dragleave', { bubbles: true, cancelable: true, composed: true });
+      } catch (_) {
+        ev = new Event('dragleave', { bubbles: true, cancelable: true });
+      }
+      el.dispatchEvent(ev);
+    });
+  } catch (_) {}
+})();"#
+            .to_string()
+    }
+}
+
 fn file_drop_script(files: &[DroppedFilePayload], x: i32, y: i32) -> String {
     let mut entries = String::new();
     for (idx, file) in files.iter().enumerate() {
@@ -605,16 +762,37 @@ fn file_drop_script(files: &[DroppedFilePayload], x: i32, y: i32) -> String {
     }}
     return ev;
   }}
-  var initialTarget = resolveTarget();
-  if (!initialTarget) return;
-  initialTarget.dispatchEvent(makeDragEvent('dragenter'));
-  initialTarget.dispatchEvent(makeDragEvent('dragover'));
-  setTimeout(function() {{
-    var target = resolveTarget();
+  function performDrop(target) {{
+    window.__rustchatBeforeOverlayEl = null;
     if (!target) return;
     target.dispatchEvent(makeDragEvent('dragover'));
     target.dispatchEvent(makeDragEvent('drop'));
-  }}, 60);
+  }}
+  var beforeEl = window.__rustchatBeforeOverlayEl || null;
+  var cur = resolveTarget();
+  if (!cur) return;
+  if (beforeEl && cur !== beforeEl) {{
+    performDrop(cur);
+    return;
+  }}
+  var baseline = beforeEl || cur;
+  cur.dispatchEvent(makeDragEvent('dragenter'));
+  cur.dispatchEvent(makeDragEvent('dragover'));
+  var attempts = 0;
+  function pollOverlay() {{
+    attempts++;
+    var next = resolveTarget();
+    if (next && next !== baseline) {{
+      performDrop(next);
+      return;
+    }}
+    if (attempts >= 15) {{
+      performDrop(next || cur);
+      return;
+    }}
+    setTimeout(pollOverlay, 30);
+  }}
+  setTimeout(pollOverlay, 30);
 }})();"#
     )
 }
@@ -723,5 +901,20 @@ mod tests {
         assert!(js.contains("DataTransfer"));
         assert!(js.contains("dragenter"));
         assert!(js.contains("drop"));
+        assert!(js.contains("__rustchatBeforeOverlayEl"));
+        assert!(js.contains("pollOverlay"));
+    }
+
+    #[test]
+    fn test_drag_hover_script() {
+        let enter_js = drag_hover_script(true, 400, 300);
+        assert!(enter_js.contains("__rustchatBeforeOverlayEl"));
+        assert!(enter_js.contains("dragenter"));
+        assert!(enter_js.contains("dragover"));
+        assert!(enter_js.contains("DataTransfer"));
+
+        let leave_js = drag_hover_script(false, 0, 0);
+        assert!(leave_js.contains("dragleave"));
+        assert!(leave_js.contains("__rustchatBeforeOverlayEl = null"));
     }
 }
