@@ -8,11 +8,12 @@ RustChat is a lightweight WhatsApp Web desktop client written in Rust. It uses G
 - **Per-profile download folders**: files downloaded in a profile are saved to `~/Downloads/RustChat/<ProfileName>/` (Linux) or `%USERPROFILE%\Downloads\RustChat\<ProfileName>\` (Windows) with automatic filename deduplication.
 - **Dark and light mode**: icon-only toggle button in the topbar that updates both the native window chrome and the WhatsApp Web view.
 - **Privacy blur mode**: icon-only toggle button or `Ctrl+Shift+B` blurs sensitive chat content with GPU-composited layers and hover-to-reveal on individual items.
-- **Background efficiency**: pauses WebView CSS animations and muted/looping inline videos while minimized to tray, and lets you unload inactive profiles (`Unload Inactive Profiles`) to reclaim RAM.
-- **Bilingual UI (English / Bahasa Indonesia)**: live switcher in the menu, `--lang <en|id>` flag, or automatic detection from system locale.
+- **Background efficiency**: pauses WebView CSS animations and muted/looping inline videos while minimized to tray, and lets you unload inactive profiles (`Unload Inactive Profiles` in Settings) to reclaim RAM.
+- **Bilingual UI (English / Bahasa Indonesia)**: live switcher in Settings, `--lang <en|id>` flag, or automatic detection from system locale.
+- **Tabbed Settings & About window**: gear icon opens a 4-tab Settings window (**General**, **Profile**, **Updates**, **About**) for language, download folder, autostart, page zoom, profile actions, updates, and project links.
 - **System tray and clickable notifications**: close-to-tray keeps WhatsApp running in the background; clicking a desktop notification restores the window and focuses the matching profile.
-- **Optional autostart on login**: toggleable in the menu (`Start on Login`) to launch minimized in the system tray via `--start-minimized`.
-- **In-app auto-update**: optional startup update check and manual `Check for Updates` menu action that downloads the matching GitHub Release asset (`.deb` on Linux, NSIS setup on Windows), verifies it against `SHA256SUMS.txt`, and installs via `pkexec apt-get` on Linux or the setup installer on Windows.
+- **Optional autostart on login**: toggleable in Settings (`Start on Login`) to launch minimized in the system tray via `--start-minimized`.
+- **In-app auto-update**: optional startup update check and manual `Check for Updates` action in Settings that downloads the matching GitHub Release asset (`.deb` on Linux, NSIS setup on Windows), verifies it against `SHA256SUMS.txt`, and installs via `pkexec apt-get` on Linux or the setup installer on Windows.
 - **Single-instance**: launching `rustchat` again brings the existing window (including from the tray) to the front.
 
 ## Prebuilt Installers (Linux & Windows)

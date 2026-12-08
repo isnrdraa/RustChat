@@ -16,6 +16,11 @@ use std::rc::Rc;
 use webkit2gtk::{WebView, WebViewExt};
 
 const APP_ICON_SVG: &[u8] = include_bytes!("../../../assets/icons/rustchat.svg");
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const AUTHOR_HANDLE: &str = "@isnrdraa";
+const AUTHOR_GITHUB_URL: &str = "https://github.com/isnrdraa";
+const REPO_GITHUB_URL: &str = "https://github.com/isnrdraa/RustChat";
+const ISSUES_GITHUB_URL: &str = "https://github.com/isnrdraa/RustChat/issues";
 
 #[derive(Clone)]
 struct TranslatableWidgets {
@@ -24,21 +29,7 @@ struct TranslatableWidgets {
     privacy_btn: gtk::ToggleButton,
     theme_btn: gtk::Button,
     downloads_btn: gtk::Button,
-    menu_btn: gtk::MenuButton,
-    rename_item: gtk::ModelButton,
-    remove_item: gtk::ModelButton,
-    move_left_item: gtk::ModelButton,
-    move_right_item: gtk::ModelButton,
-    clear_cache_item: gtk::ModelButton,
-    unload_inactive_item: gtk::ModelButton,
-    change_downloads_item: gtk::ModelButton,
-    autostart_item: gtk::ModelButton,
-    check_updates_item: gtk::ModelButton,
-    auto_updates_item: gtk::ModelButton,
-    zoom_in_item: gtk::ModelButton,
-    zoom_out_item: gtk::ModelButton,
-    zoom_reset_item: gtk::ModelButton,
-    lang_item: gtk::ModelButton,
+    settings_btn: gtk::Button,
     open_folder_btn: Option<gtk::Button>,
     update_now_btn: Option<gtk::Button>,
 }
@@ -58,6 +49,8 @@ struct UiState {
     last_download_dir: Rc<RefCell<Option<PathBuf>>>,
     pending_update: Rc<RefCell<Option<UpdateInfo>>>,
     update_in_progress: Rc<Cell<bool>>,
+    settings_window: Option<gtk::Window>,
+    settings_refresher: Option<Rc<dyn Fn()>>,
     widgets: TranslatableWidgets,
     tray: Option<TrayHandle>,
     privacy_blur: Rc<Cell<bool>>,
@@ -115,57 +108,10 @@ pub fn build_ui(
     let downloads_btn =
         gtk::Button::from_icon_name(Some("folder-download-symbolic"), gtk::IconSize::Button);
 
-    let menu_btn = gtk::MenuButton::new();
-    let menu_icon = gtk::Image::from_icon_name(Some("open-menu-symbolic"), gtk::IconSize::Button);
-    menu_btn.set_image(Some(&menu_icon));
+    let settings_btn =
+        gtk::Button::from_icon_name(Some("emblem-system-symbolic"), gtk::IconSize::Button);
 
-    let popover = gtk::Popover::new(Some(&menu_btn));
-    let popover_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    popover_box.set_margin_top(6);
-    popover_box.set_margin_bottom(6);
-    popover_box.set_margin_start(6);
-    popover_box.set_margin_end(6);
-
-    let rename_item = gtk::ModelButton::new();
-    let remove_item = gtk::ModelButton::new();
-    let move_left_item = gtk::ModelButton::new();
-    let move_right_item = gtk::ModelButton::new();
-    let clear_cache_item = gtk::ModelButton::new();
-    let unload_inactive_item = gtk::ModelButton::new();
-    let sep1 = gtk::Separator::new(gtk::Orientation::Horizontal);
-    let change_downloads_item = gtk::ModelButton::new();
-    let autostart_item = gtk::ModelButton::new();
-    let check_updates_item = gtk::ModelButton::new();
-    let auto_updates_item = gtk::ModelButton::new();
-    let sep2 = gtk::Separator::new(gtk::Orientation::Horizontal);
-    let zoom_in_item = gtk::ModelButton::new();
-    let zoom_out_item = gtk::ModelButton::new();
-    let zoom_reset_item = gtk::ModelButton::new();
-    let sep3 = gtk::Separator::new(gtk::Orientation::Horizontal);
-    let lang_item = gtk::ModelButton::new();
-
-    popover_box.pack_start(&rename_item, false, false, 0);
-    popover_box.pack_start(&remove_item, false, false, 0);
-    popover_box.pack_start(&move_left_item, false, false, 0);
-    popover_box.pack_start(&move_right_item, false, false, 0);
-    popover_box.pack_start(&clear_cache_item, false, false, 0);
-    popover_box.pack_start(&unload_inactive_item, false, false, 0);
-    popover_box.pack_start(&sep1, false, false, 4);
-    popover_box.pack_start(&change_downloads_item, false, false, 0);
-    popover_box.pack_start(&autostart_item, false, false, 0);
-    popover_box.pack_start(&check_updates_item, false, false, 0);
-    popover_box.pack_start(&auto_updates_item, false, false, 0);
-    popover_box.pack_start(&sep2, false, false, 4);
-    popover_box.pack_start(&zoom_in_item, false, false, 0);
-    popover_box.pack_start(&zoom_out_item, false, false, 0);
-    popover_box.pack_start(&zoom_reset_item, false, false, 0);
-    popover_box.pack_start(&sep3, false, false, 4);
-    popover_box.pack_start(&lang_item, false, false, 0);
-    popover_box.show_all();
-    popover.add(&popover_box);
-    menu_btn.set_popover(Some(&popover));
-
-    header.pack_end(&menu_btn);
+    header.pack_end(&settings_btn);
     header.pack_end(&downloads_btn);
     header.pack_end(&theme_btn);
     header.pack_end(&privacy_btn);
@@ -207,21 +153,7 @@ pub fn build_ui(
         privacy_btn: privacy_btn.clone(),
         theme_btn: theme_btn.clone(),
         downloads_btn: downloads_btn.clone(),
-        menu_btn: menu_btn.clone(),
-        rename_item: rename_item.clone(),
-        remove_item: remove_item.clone(),
-        move_left_item: move_left_item.clone(),
-        move_right_item: move_right_item.clone(),
-        clear_cache_item: clear_cache_item.clone(),
-        unload_inactive_item: unload_inactive_item.clone(),
-        change_downloads_item: change_downloads_item.clone(),
-        autostart_item: autostart_item.clone(),
-        check_updates_item: check_updates_item.clone(),
-        auto_updates_item: auto_updates_item.clone(),
-        zoom_in_item: zoom_in_item.clone(),
-        zoom_out_item: zoom_out_item.clone(),
-        zoom_reset_item: zoom_reset_item.clone(),
-        lang_item: lang_item.clone(),
+        settings_btn: settings_btn.clone(),
         open_folder_btn,
         update_now_btn,
     };
@@ -266,6 +198,8 @@ pub fn build_ui(
         last_download_dir: Rc::new(RefCell::new(None)),
         pending_update: Rc::new(RefCell::new(None)),
         update_in_progress: Rc::new(Cell::new(false)),
+        settings_window: None,
+        settings_refresher: None,
         widgets,
         tray: tray_handle,
         privacy_blur,
@@ -330,138 +264,8 @@ pub fn build_ui(
 
     {
         let state = Rc::clone(&state);
-        let popover = popover.clone();
-        rename_item.connect_clicked(move |_| {
-            popover.popdown();
-            show_rename_profile_dialog(&state);
-        });
-    }
-
-    {
-        let state = Rc::clone(&state);
-        let popover = popover.clone();
-        remove_item.connect_clicked(move |_| {
-            popover.popdown();
-            show_remove_profile_dialog(&state);
-        });
-    }
-
-    {
-        let state = Rc::clone(&state);
-        let popover = popover.clone();
-        move_left_item.connect_clicked(move |_| {
-            popover.popdown();
-            move_active_profile(&state, -1);
-        });
-    }
-
-    {
-        let state = Rc::clone(&state);
-        let popover = popover.clone();
-        move_right_item.connect_clicked(move |_| {
-            popover.popdown();
-            move_active_profile(&state, 1);
-        });
-    }
-
-    {
-        let state = Rc::clone(&state);
-        let popover = popover.clone();
-        clear_cache_item.connect_clicked(move |_| {
-            popover.popdown();
-            clear_active_profile_cache(&state);
-        });
-    }
-
-    {
-        let state = Rc::clone(&state);
-        let popover = popover.clone();
-        unload_inactive_item.connect_clicked(move |_| {
-            popover.popdown();
-            unload_inactive_profiles(&state);
-        });
-    }
-
-    {
-        let state = Rc::clone(&state);
-        let popover = popover.clone();
-        change_downloads_item.connect_clicked(move |_| {
-            popover.popdown();
-            show_change_downloads_dialog(&state);
-        });
-    }
-
-    {
-        let state = Rc::clone(&state);
-        let popover = popover.clone();
-        autostart_item.connect_clicked(move |_| {
-            popover.popdown();
-            toggle_autostart(&state);
-        });
-    }
-
-    {
-        let state = Rc::clone(&state);
-        let popover = popover.clone();
-        check_updates_item.connect_clicked(move |_| {
-            popover.popdown();
-            trigger_update_check(&state, false);
-        });
-    }
-
-    {
-        let state = Rc::clone(&state);
-        let popover = popover.clone();
-        auto_updates_item.connect_clicked(move |_| {
-            popover.popdown();
-            toggle_auto_check_updates(&state);
-        });
-    }
-
-    {
-        let state = Rc::clone(&state);
-        let popover = popover.clone();
-        zoom_in_item.connect_clicked(move |_| {
-            popover.popdown();
-            adjust_active_zoom(&state, 0.1);
-        });
-    }
-
-    {
-        let state = Rc::clone(&state);
-        let popover = popover.clone();
-        zoom_out_item.connect_clicked(move |_| {
-            popover.popdown();
-            adjust_active_zoom(&state, -0.1);
-        });
-    }
-
-    {
-        let state = Rc::clone(&state);
-        let popover = popover.clone();
-        zoom_reset_item.connect_clicked(move |_| {
-            popover.popdown();
-            reset_active_zoom(&state);
-        });
-    }
-
-    {
-        let state = Rc::clone(&state);
-        let popover = popover.clone();
-        lang_item.connect_clicked(move |_| {
-            popover.popdown();
-            let next_lang = {
-                let st = state.borrow();
-                let mut cfg = st.config.borrow_mut();
-                let next = cfg.resolved_language().toggle();
-                cfg.language = Some(next);
-                if let Err(err) = cfg.save() {
-                    eprintln!("{}", err.localized(next));
-                }
-                next
-            };
-            apply_language(&state);
-            show_info_banner(&state, next_lang.banner_language_switched(), None);
+        settings_btn.connect_clicked(move |_| {
+            open_settings_window(&state);
         });
     }
 
@@ -571,14 +375,13 @@ pub fn build_ui(
 }
 
 fn apply_language(state: &Rc<RefCell<UiState>>) {
-    let (lang, theme, blur_enabled, auto_check_updates, widgets, tray) = {
+    let (lang, theme, blur_enabled, widgets, tray) = {
         let st = state.borrow();
         let cfg = st.config.borrow();
         (
             cfg.resolved_language(),
             cfg.theme,
             st.privacy_blur.get(),
-            cfg.auto_check_updates,
             st.widgets.clone(),
             st.tray.clone(),
         )
@@ -597,38 +400,11 @@ fn apply_language(state: &Rc<RefCell<UiState>>) {
     widgets
         .downloads_btn
         .set_tooltip_text(Some(lang.tooltip_open_downloads()));
-    widgets.menu_btn.set_tooltip_text(Some(lang.tooltip_menu()));
+    widgets
+        .settings_btn
+        .set_tooltip_text(Some(lang.tooltip_settings()));
     update_theme_button_ui(&widgets.theme_btn, theme, lang);
     update_privacy_button_ui(&widgets.privacy_btn, blur_enabled, lang);
-
-    widgets.rename_item.set_label(lang.menu_rename_profile());
-    widgets.remove_item.set_label(lang.menu_remove_profile());
-    widgets
-        .move_left_item
-        .set_label(lang.menu_move_profile_left());
-    widgets
-        .move_right_item
-        .set_label(lang.menu_move_profile_right());
-    widgets.clear_cache_item.set_label(lang.menu_clear_cache());
-    widgets
-        .unload_inactive_item
-        .set_label(lang.menu_unload_inactive_profiles());
-    widgets
-        .change_downloads_item
-        .set_label(lang.menu_change_downloads());
-    widgets
-        .autostart_item
-        .set_label(lang.menu_autostart(crate::autostart::is_enabled()));
-    widgets
-        .check_updates_item
-        .set_label(lang.menu_check_updates());
-    widgets
-        .auto_updates_item
-        .set_label(lang.menu_auto_check_updates(auto_check_updates));
-    widgets.zoom_in_item.set_label(lang.menu_zoom_in());
-    widgets.zoom_out_item.set_label(lang.menu_zoom_out());
-    widgets.zoom_reset_item.set_label(lang.menu_zoom_reset());
-    widgets.lang_item.set_label(lang.menu_toggle_language());
 
     if let Some(ref btn) = widgets.open_folder_btn {
         btn.set_label(lang.btn_open_folder());
@@ -636,6 +412,8 @@ fn apply_language(state: &Rc<RefCell<UiState>>) {
     if let Some(ref btn) = widgets.update_now_btn {
         btn.set_label(lang.btn_update_now());
     }
+
+    refresh_open_settings(state);
 }
 
 fn update_theme_button_ui(theme_btn: &gtk::Button, theme: ThemeMode, lang: Language) {
@@ -985,6 +763,93 @@ dialog scrollbar slider {
 dialog scrollbar slider:hover {
     background-color: #4f626e;
 }
+window.settings-window label {
+    color: #e9edef;
+}
+window.settings-window .dim-label {
+    color: #8696a0;
+}
+window.settings-window entry {
+    background-color: #202c33;
+    color: #e9edef;
+    border: 1px solid #374751;
+}
+window.settings-window button {
+    background-color: #202c33;
+    background-image: none;
+    color: #e9edef;
+    border: 1px solid #374751;
+}
+window.settings-window button:hover {
+    background-color: #2a3942;
+}
+window.settings-window button.suggested-action {
+    background-color: #00a884;
+    background-image: none;
+    border-color: #00a884;
+    color: #ffffff;
+}
+window.settings-window button.suggested-action:hover {
+    background-color: #06cf9c;
+    border-color: #06cf9c;
+}
+window.settings-window button.destructive-action {
+    background-color: #d92d20;
+    background-image: none;
+    border-color: #d92d20;
+    color: #ffffff;
+}
+window.settings-window button.link-btn {
+    background-color: transparent;
+    background-image: none;
+    border: 0;
+    box-shadow: none;
+    color: #00a884;
+    padding: 0 4px;
+}
+window.settings-window button.link-btn:hover {
+    background-color: #202c33;
+    color: #06cf9c;
+}
+notebook,
+notebook stack {
+    background-color: #111b21;
+    background-image: none;
+    color: #e9edef;
+    border-color: #2a3942;
+}
+notebook header {
+    background-color: #182229;
+    background-image: none;
+    border-color: #2a3942;
+}
+notebook header tabs tab {
+    background-color: transparent;
+    background-image: none;
+    color: #8696a0;
+    border: 0;
+    padding: 6px 12px;
+}
+notebook header tabs tab:checked {
+    background-color: #202c33;
+    color: #e9edef;
+    border-bottom: 2px solid #00a884;
+}
+switch {
+    background-color: #374751;
+    background-image: none;
+    border: 1px solid #4f626e;
+    border-radius: 12px;
+}
+switch:checked {
+    background-color: #00a884;
+    border-color: #00a884;
+}
+switch slider {
+    background-color: #e9edef;
+    background-image: none;
+    border-radius: 10px;
+}
 "#
         }
         ThemeMode::Light => {
@@ -1277,6 +1142,93 @@ dialog scrollbar slider {
 dialog scrollbar slider:hover {
     background-color: #8696a0;
 }
+window.settings-window label {
+    color: #111b21;
+}
+window.settings-window .dim-label {
+    color: #54656f;
+}
+window.settings-window entry {
+    background-color: #ffffff;
+    color: #111b21;
+    border: 1px solid #d1d7db;
+}
+window.settings-window button {
+    background-color: #f0f2f5;
+    background-image: none;
+    color: #111b21;
+    border: 1px solid #d1d7db;
+}
+window.settings-window button:hover {
+    background-color: #e2e7eb;
+}
+window.settings-window button.suggested-action {
+    background-color: #00a884;
+    background-image: none;
+    border-color: #00a884;
+    color: #ffffff;
+}
+window.settings-window button.suggested-action:hover {
+    background-color: #008f6f;
+    border-color: #008f6f;
+}
+window.settings-window button.destructive-action {
+    background-color: #d92d20;
+    background-image: none;
+    border-color: #d92d20;
+    color: #ffffff;
+}
+window.settings-window button.link-btn {
+    background-color: transparent;
+    background-image: none;
+    border: 0;
+    box-shadow: none;
+    color: #008069;
+    padding: 0 4px;
+}
+window.settings-window button.link-btn:hover {
+    background-color: #f0f2f5;
+    color: #00a884;
+}
+notebook,
+notebook stack {
+    background-color: #ffffff;
+    background-image: none;
+    color: #111b21;
+    border-color: #d1d7db;
+}
+notebook header {
+    background-color: #f0f2f5;
+    background-image: none;
+    border-color: #d1d7db;
+}
+notebook header tabs tab {
+    background-color: transparent;
+    background-image: none;
+    color: #54656f;
+    border: 0;
+    padding: 6px 12px;
+}
+notebook header tabs tab:checked {
+    background-color: #ffffff;
+    color: #111b21;
+    border-bottom: 2px solid #00a884;
+}
+switch {
+    background-color: #d1d7db;
+    background-image: none;
+    border: 1px solid #c1c9ce;
+    border-radius: 12px;
+}
+switch:checked {
+    background-color: #00a884;
+    border-color: #00a884;
+}
+switch slider {
+    background-color: #ffffff;
+    background-image: none;
+    border-radius: 10px;
+}
 "#
         }
     }
@@ -1453,6 +1405,7 @@ fn select_profile(state: &Rc<RefCell<UiState>>, profile_id: &str) {
     updating_buttons.set(false);
 
     refresh_profile_labels_and_title(state);
+    refresh_open_settings(state);
 }
 
 fn format_profile_label(name: &str, unread: Option<u32>) -> String {
@@ -1638,12 +1591,14 @@ fn adjust_active_zoom(state: &Rc<RefCell<UiState>>, delta: f64) {
         let next = (wv.zoom_level() + delta).clamp(0.5, 2.5);
         wv.set_zoom_level(next);
     }
+    refresh_open_settings(state);
 }
 
 fn reset_active_zoom(state: &Rc<RefCell<UiState>>) {
     if let Some(wv) = active_webview(state) {
         wv.set_zoom_level(1.0);
     }
+    refresh_open_settings(state);
 }
 
 fn handle_key_press(
@@ -1722,12 +1677,16 @@ fn handle_key_press(
     glib::Propagation::Proceed
 }
 
+fn dialog_parent(state: &Rc<RefCell<UiState>>) -> gtk::Window {
+    let st = state.borrow();
+    st.settings_window
+        .clone()
+        .unwrap_or_else(|| st.window.clone().upcast())
+}
+
 fn show_add_profile_dialog(state: &Rc<RefCell<UiState>>) {
-    let (parent, lang) = {
-        let st = state.borrow();
-        let lang = st.config.borrow().resolved_language();
-        (st.window.clone(), lang)
-    };
+    let lang = state.borrow().config.borrow().resolved_language();
+    let parent = dialog_parent(state);
     let Some(name) = prompt_profile_name(
         &parent,
         lang,
@@ -1750,7 +1709,7 @@ fn show_add_profile_dialog(state: &Rc<RefCell<UiState>>) {
 }
 
 fn show_rename_profile_dialog(state: &Rc<RefCell<UiState>>) {
-    let (parent, active_id, current_name, lang) = {
+    let (active_id, current_name, lang) = {
         let st = state.borrow();
         let cfg = st.config.borrow();
         let id = cfg.active_profile_id.clone();
@@ -1760,8 +1719,9 @@ fn show_rename_profile_dialog(state: &Rc<RefCell<UiState>>) {
             .find(|p| p.id == id)
             .map(|p| p.name.clone())
             .unwrap_or_default();
-        (st.window.clone(), id, name, cfg.resolved_language())
+        (id, name, cfg.resolved_language())
     };
+    let parent = dialog_parent(state);
 
     let Some(new_name) = prompt_profile_name(
         &parent,
@@ -1780,13 +1740,16 @@ fn show_rename_profile_dialog(state: &Rc<RefCell<UiState>>) {
         .borrow_mut()
         .rename_profile(&active_id, &new_name);
     match result {
-        Ok(()) => refresh_profile_labels_and_title(state),
+        Ok(()) => {
+            refresh_profile_labels_and_title(state);
+            refresh_open_settings(state);
+        }
         Err(err) => show_error_dialog(&parent, &err.localized(lang)),
     }
 }
 
 fn show_remove_profile_dialog(state: &Rc<RefCell<UiState>>) {
-    let (parent, active_id, active_name, profile_count, download_dir, lang) = {
+    let (active_id, active_name, profile_count, download_dir, lang) = {
         let st = state.borrow();
         let cfg = st.config.borrow();
         let id = cfg.active_profile_id.clone();
@@ -1798,7 +1761,6 @@ fn show_remove_profile_dialog(state: &Rc<RefCell<UiState>>) {
             .unwrap_or_else(|| id.clone());
         let dl_dir = cfg.profile_download_dir(&id);
         (
-            st.window.clone(),
             id,
             name,
             cfg.profiles.len(),
@@ -1806,6 +1768,7 @@ fn show_remove_profile_dialog(state: &Rc<RefCell<UiState>>) {
             cfg.resolved_language(),
         )
     };
+    let parent = dialog_parent(state);
 
     if profile_count <= 1 {
         show_error_dialog(&parent, lang.err_min_one_profile());
@@ -1855,7 +1818,7 @@ fn show_remove_profile_dialog(state: &Rc<RefCell<UiState>>) {
 }
 
 fn prompt_profile_name(
-    parent: &gtk::ApplicationWindow,
+    parent: &impl IsA<gtk::Window>,
     lang: Language,
     title: &str,
     prompt: &str,
@@ -1903,7 +1866,7 @@ fn prompt_profile_name(
     }
 }
 
-fn show_error_dialog(parent: &gtk::ApplicationWindow, message: &str) {
+fn show_error_dialog(parent: &impl IsA<gtk::Window>, message: &str) {
     let dialog = gtk::MessageDialog::new(
         Some(parent),
         gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
@@ -1916,17 +1879,21 @@ fn show_error_dialog(parent: &gtk::ApplicationWindow, message: &str) {
 }
 
 fn move_active_profile(state: &Rc<RefCell<UiState>>, delta: isize) {
-    let (parent, lang, result) = {
+    let parent = dialog_parent(state);
+    let (lang, result) = {
         let st = state.borrow();
         let mut cfg = st.config.borrow_mut();
         let active_id = cfg.active_profile_id.clone();
         let lang = cfg.resolved_language();
         let res = cfg.move_profile(&active_id, delta);
-        (st.window.clone(), lang, res)
+        (lang, res)
     };
 
     match result {
-        Ok(true) => rebuild_profile_bar(state),
+        Ok(true) => {
+            rebuild_profile_bar(state);
+            refresh_open_settings(state);
+        }
         Ok(false) => {}
         Err(err) => show_error_dialog(&parent, &err.localized(lang)),
     }
@@ -2001,14 +1968,11 @@ fn unload_inactive_profiles(state: &Rc<RefCell<UiState>>) {
 }
 
 fn show_change_downloads_dialog(state: &Rc<RefCell<UiState>>) {
-    let (parent, lang, current_base) = {
+    let parent = dialog_parent(state);
+    let (lang, current_base) = {
         let st = state.borrow();
         let cfg = st.config.borrow();
-        (
-            st.window.clone(),
-            cfg.resolved_language(),
-            cfg.resolved_download_base_dir(),
-        )
+        (cfg.resolved_language(), cfg.resolved_download_base_dir())
     };
 
     let dialog = gtk::FileChooserDialog::new(
@@ -2048,6 +2012,26 @@ fn show_change_downloads_dialog(state: &Rc<RefCell<UiState>>) {
             let resolved = state.borrow().config.borrow().resolved_download_base_dir();
             let msg = lang.banner_downloads_updated(&resolved);
             show_info_banner(state, &msg, Some(resolved));
+            refresh_open_settings(state);
+        }
+        Err(err) => show_error_dialog(&parent, &err.localized(lang)),
+    }
+}
+
+fn reset_downloads_to_default(state: &Rc<RefCell<UiState>>) {
+    let parent = dialog_parent(state);
+    let (lang, save_res) = {
+        let st = state.borrow();
+        let mut cfg = st.config.borrow_mut();
+        let lang = cfg.resolved_language();
+        (lang, cfg.set_download_base_dir(None))
+    };
+    match save_res {
+        Ok(()) => {
+            let resolved = state.borrow().config.borrow().resolved_download_base_dir();
+            let msg = lang.banner_downloads_updated(&resolved);
+            show_info_banner(state, &msg, Some(resolved));
+            refresh_open_settings(state);
         }
         Err(err) => show_error_dialog(&parent, &err.localized(lang)),
     }
@@ -2219,6 +2203,480 @@ fn toggle_auto_check_updates(state: &Rc<RefCell<UiState>>) {
     show_info_banner(state, msg, None);
 }
 
+fn refresh_open_settings(state: &Rc<RefCell<UiState>>) {
+    let refresher = state.borrow().settings_refresher.clone();
+    if let Some(refresh) = refresher {
+        refresh();
+    }
+}
+
+fn set_language_pref(state: &Rc<RefCell<UiState>>, lang: Language) {
+    let parent = dialog_parent(state);
+    let save_res = {
+        let st = state.borrow();
+        let mut cfg = st.config.borrow_mut();
+        if cfg.language == Some(lang) {
+            return;
+        }
+        cfg.language = Some(lang);
+        cfg.save()
+    };
+    if let Err(err) = save_res {
+        show_error_dialog(&parent, &err.localized(lang));
+        return;
+    }
+    apply_language(state);
+    show_info_banner(state, lang.banner_language_switched(), None);
+}
+
+fn open_settings_window(state: &Rc<RefCell<UiState>>) {
+    if let Some(existing) = state.borrow().settings_window.clone() {
+        refresh_open_settings(state);
+        existing.present();
+        return;
+    }
+
+    let parent = state.borrow().window.clone();
+    let settings_win = gtk::Window::builder()
+        .type_(gtk::WindowType::Toplevel)
+        .default_width(520)
+        .default_height(410)
+        .resizable(false)
+        .transient_for(&parent)
+        .destroy_with_parent(true)
+        .window_position(gtk::WindowPosition::CenterOnParent)
+        .build();
+    settings_win.style_context().add_class("settings-window");
+    if let Ok(pixbuf) = gtk::gdk_pixbuf::Pixbuf::from_read(Cursor::new(APP_ICON_SVG)) {
+        settings_win.set_icon(Some(&pixbuf));
+    }
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    root.set_margin_top(14);
+    root.set_margin_bottom(14);
+    root.set_margin_start(14);
+    root.set_margin_end(14);
+
+    let notebook = gtk::Notebook::new();
+    notebook.set_vexpand(true);
+
+    // Tab 1: General
+    let general_box = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    general_box.set_margin_top(16);
+    general_box.set_margin_bottom(16);
+    general_box.set_margin_start(16);
+    general_box.set_margin_end(16);
+
+    let lang_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let lang_title = gtk::Label::new(None);
+    lang_title.set_halign(gtk::Align::Start);
+    let lang_btn_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let en_btn = gtk::Button::with_label("English");
+    let id_btn = gtk::Button::with_label("Bahasa Indonesia");
+    lang_btn_box.pack_start(&en_btn, false, false, 0);
+    lang_btn_box.pack_start(&id_btn, false, false, 0);
+    lang_row.pack_start(&lang_title, true, true, 0);
+    lang_row.pack_end(&lang_btn_box, false, false, 0);
+
+    let dl_col = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let dl_title = gtk::Label::new(None);
+    dl_title.set_halign(gtk::Align::Start);
+    let dl_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let dl_entry = gtk::Entry::new();
+    dl_entry.set_editable(false);
+    dl_entry.set_can_focus(false);
+    let dl_change_btn = gtk::Button::new();
+    let dl_reset_btn = gtk::Button::new();
+    dl_row.pack_start(&dl_entry, true, true, 0);
+    dl_row.pack_start(&dl_change_btn, false, false, 0);
+    dl_row.pack_start(&dl_reset_btn, false, false, 0);
+    dl_col.pack_start(&dl_title, false, false, 0);
+    dl_col.pack_start(&dl_row, false, false, 0);
+
+    let autostart_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let autostart_title = gtk::Label::new(None);
+    autostart_title.set_halign(gtk::Align::Start);
+    let autostart_switch = gtk::Switch::new();
+    autostart_switch.set_valign(gtk::Align::Center);
+    autostart_row.pack_start(&autostart_title, true, true, 0);
+    autostart_row.pack_end(&autostart_switch, false, false, 0);
+
+    let zoom_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let zoom_title = gtk::Label::new(None);
+    zoom_title.set_halign(gtk::Align::Start);
+    let zoom_out_btn = gtk::Button::with_label("-");
+    let zoom_value_label = gtk::Label::new(None);
+    zoom_value_label.set_width_chars(6);
+    let zoom_in_btn = gtk::Button::with_label("+");
+    let zoom_reset_btn = gtk::Button::new();
+    zoom_row.pack_start(&zoom_title, true, true, 0);
+    zoom_row.pack_end(&zoom_reset_btn, false, false, 0);
+    zoom_row.pack_end(&zoom_in_btn, false, false, 0);
+    zoom_row.pack_end(&zoom_value_label, false, false, 0);
+    zoom_row.pack_end(&zoom_out_btn, false, false, 0);
+
+    general_box.pack_start(&lang_row, false, false, 0);
+    general_box.pack_start(&dl_col, false, false, 0);
+    general_box.pack_start(&autostart_row, false, false, 0);
+    general_box.pack_start(&zoom_row, false, false, 0);
+
+    let general_tab_label = gtk::Label::new(None);
+    notebook.append_page(&general_box, Some(&general_tab_label));
+
+    // Tab 2: Profile
+    let profile_box = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    profile_box.set_margin_top(16);
+    profile_box.set_margin_bottom(16);
+    profile_box.set_margin_start(16);
+    profile_box.set_margin_end(16);
+
+    let active_profile_label = gtk::Label::new(None);
+    active_profile_label.set_halign(gtk::Align::Start);
+    let rename_btn = gtk::Button::new();
+    let move_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let move_left_btn = gtk::Button::new();
+    let move_right_btn = gtk::Button::new();
+    move_row.set_homogeneous(true);
+    move_row.pack_start(&move_left_btn, true, true, 0);
+    move_row.pack_start(&move_right_btn, true, true, 0);
+    let clear_cache_btn = gtk::Button::new();
+    let unload_inactive_btn = gtk::Button::new();
+    let remove_btn = gtk::Button::new();
+    remove_btn.style_context().add_class("destructive-action");
+
+    profile_box.pack_start(&active_profile_label, false, false, 4);
+    profile_box.pack_start(&rename_btn, false, false, 0);
+    profile_box.pack_start(&move_row, false, false, 0);
+    profile_box.pack_start(&clear_cache_btn, false, false, 0);
+    profile_box.pack_start(&unload_inactive_btn, false, false, 0);
+    profile_box.pack_start(&remove_btn, false, false, 4);
+
+    let profile_tab_label = gtk::Label::new(None);
+    notebook.append_page(&profile_box, Some(&profile_tab_label));
+
+    // Tab 3: Updates
+    let updates_box = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    updates_box.set_margin_top(16);
+    updates_box.set_margin_bottom(16);
+    updates_box.set_margin_start(16);
+    updates_box.set_margin_end(16);
+
+    let updates_version_label = gtk::Label::new(None);
+    updates_version_label.set_halign(gtk::Align::Start);
+
+    let auto_updates_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let auto_updates_title = gtk::Label::new(None);
+    auto_updates_title.set_halign(gtk::Align::Start);
+    let auto_updates_switch = gtk::Switch::new();
+    auto_updates_switch.set_valign(gtk::Align::Center);
+    auto_updates_row.pack_start(&auto_updates_title, true, true, 0);
+    auto_updates_row.pack_end(&auto_updates_switch, false, false, 0);
+
+    let check_updates_btn = gtk::Button::new();
+    check_updates_btn.style_context().add_class("suggested-action");
+    check_updates_btn.set_halign(gtk::Align::Start);
+
+    updates_box.pack_start(&updates_version_label, false, false, 0);
+    updates_box.pack_start(&auto_updates_row, false, false, 0);
+    updates_box.pack_start(&check_updates_btn, false, false, 4);
+
+    let updates_tab_label = gtk::Label::new(None);
+    notebook.append_page(&updates_box, Some(&updates_tab_label));
+
+    // Tab 4: About
+    let about_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    about_box.set_margin_top(20);
+    about_box.set_margin_bottom(16);
+    about_box.set_margin_start(16);
+    about_box.set_margin_end(16);
+    about_box.set_halign(gtk::Align::Center);
+    about_box.set_valign(gtk::Align::Center);
+
+    if let Ok(pb) = gtk::gdk_pixbuf::Pixbuf::from_read(Cursor::new(APP_ICON_SVG)) {
+        if let Some(scaled) = pb.scale_simple(56, 56, gtk::gdk_pixbuf::InterpType::Bilinear) {
+            let icon_img = gtk::Image::from_pixbuf(Some(&scaled));
+            about_box.pack_start(&icon_img, false, false, 4);
+        }
+    }
+
+    let about_name_label = gtk::Label::new(None);
+    about_name_label.set_markup(&format!("<b>RustChat v{APP_VERSION}</b>"));
+    let about_tagline_label = gtk::Label::new(None);
+    about_tagline_label.set_justify(gtk::Justification::Center);
+
+    let author_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    author_row.set_halign(gtk::Align::Center);
+    let about_created_label = gtk::Label::new(None);
+    let author_link_btn = gtk::Button::with_label(AUTHOR_HANDLE);
+    author_link_btn.style_context().add_class("link-btn");
+    author_row.pack_start(&about_created_label, false, false, 0);
+    author_row.pack_start(&author_link_btn, false, false, 0);
+
+    let about_meta_label = gtk::Label::new(None);
+    about_meta_label.style_context().add_class("dim-label");
+
+    let links_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    links_row.set_halign(gtk::Align::Center);
+    let repo_btn = gtk::Button::new();
+    let issues_btn = gtk::Button::new();
+    links_row.pack_start(&repo_btn, false, false, 0);
+    links_row.pack_start(&issues_btn, false, false, 0);
+
+    about_box.pack_start(&about_name_label, false, false, 0);
+    about_box.pack_start(&about_tagline_label, false, false, 0);
+    about_box.pack_start(&author_row, false, false, 4);
+    about_box.pack_start(&about_meta_label, false, false, 2);
+    about_box.pack_start(&links_row, false, false, 8);
+
+    let about_tab_label = gtk::Label::new(None);
+    notebook.append_page(&about_box, Some(&about_tab_label));
+
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let close_btn = gtk::Button::new();
+    footer.pack_end(&close_btn, false, false, 0);
+
+    root.pack_start(&notebook, true, true, 0);
+    root.pack_end(&footer, false, false, 0);
+    settings_win.add(&root);
+
+    let syncing = Rc::new(Cell::new(false));
+    let refresher: Rc<dyn Fn()> = {
+        let state = Rc::clone(state);
+        let settings_win = settings_win.clone();
+        let syncing = Rc::clone(&syncing);
+        let en_btn = en_btn.clone();
+        let id_btn = id_btn.clone();
+        let dl_title = dl_title.clone();
+        let dl_entry = dl_entry.clone();
+        let dl_change_btn = dl_change_btn.clone();
+        let dl_reset_btn = dl_reset_btn.clone();
+        let lang_title = lang_title.clone();
+        let autostart_title = autostart_title.clone();
+        let autostart_switch = autostart_switch.clone();
+        let zoom_title = zoom_title.clone();
+        let zoom_value_label = zoom_value_label.clone();
+        let zoom_reset_btn = zoom_reset_btn.clone();
+        let general_tab_label = general_tab_label.clone();
+        let profile_tab_label = profile_tab_label.clone();
+        let updates_tab_label = updates_tab_label.clone();
+        let about_tab_label = about_tab_label.clone();
+        let active_profile_label = active_profile_label.clone();
+        let rename_btn = rename_btn.clone();
+        let move_left_btn = move_left_btn.clone();
+        let move_right_btn = move_right_btn.clone();
+        let clear_cache_btn = clear_cache_btn.clone();
+        let unload_inactive_btn = unload_inactive_btn.clone();
+        let remove_btn = remove_btn.clone();
+        let updates_version_label = updates_version_label.clone();
+        let auto_updates_title = auto_updates_title.clone();
+        let auto_updates_switch = auto_updates_switch.clone();
+        let check_updates_btn = check_updates_btn.clone();
+        let about_tagline_label = about_tagline_label.clone();
+        let about_created_label = about_created_label.clone();
+        let about_meta_label = about_meta_label.clone();
+        let repo_btn = repo_btn.clone();
+        let issues_btn = issues_btn.clone();
+        let close_btn = close_btn.clone();
+
+        Rc::new(move || {
+            let (lang, dl_dir, active_name, can_remove, auto_updates, zoom_pct) = {
+                let st = state.borrow();
+                let cfg = st.config.borrow();
+                let active_id = &cfg.active_profile_id;
+                let active_name = cfg
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == *active_id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| "Default".to_string());
+                let zoom = st
+                    .loaded_webviews
+                    .get(active_id)
+                    .map(|wv| wv.zoom_level())
+                    .unwrap_or(1.0);
+                (
+                    cfg.resolved_language(),
+                    cfg.resolved_download_base_dir(),
+                    active_name,
+                    cfg.profiles.len() > 1,
+                    cfg.auto_check_updates,
+                    (zoom * 100.0).round() as i32,
+                )
+            };
+
+            settings_win.set_title(lang.settings_title());
+            general_tab_label.set_text(lang.settings_tab_general());
+            profile_tab_label.set_text(lang.settings_tab_profile());
+            updates_tab_label.set_text(lang.settings_tab_updates());
+            about_tab_label.set_text(lang.settings_tab_about());
+
+            lang_title.set_text(lang.settings_language_label());
+            if lang == Language::En {
+                en_btn.style_context().add_class("suggested-action");
+                id_btn.style_context().remove_class("suggested-action");
+            } else {
+                id_btn.style_context().add_class("suggested-action");
+                en_btn.style_context().remove_class("suggested-action");
+            }
+
+            dl_title.set_text(lang.settings_downloads_label());
+            dl_entry.set_text(&dl_dir.display().to_string());
+            dl_change_btn.set_label(lang.menu_change_downloads());
+            dl_reset_btn.set_label(lang.dialog_reset_default());
+
+            autostart_title.set_text(lang.settings_autostart_label());
+            zoom_title.set_text(lang.settings_zoom_label());
+            zoom_value_label.set_text(&format!("{zoom_pct}%"));
+            zoom_reset_btn.set_label(lang.settings_zoom_reset());
+
+            active_profile_label.set_text(&lang.settings_active_profile_label(&active_name));
+            rename_btn.set_label(lang.menu_rename_profile());
+            move_left_btn.set_label(lang.menu_move_profile_left());
+            move_right_btn.set_label(lang.menu_move_profile_right());
+            clear_cache_btn.set_label(lang.menu_clear_cache());
+            unload_inactive_btn.set_label(lang.menu_unload_inactive_profiles());
+            remove_btn.set_label(lang.menu_remove_profile());
+            remove_btn.set_sensitive(can_remove);
+
+            updates_version_label.set_text(&lang.settings_version_label(APP_VERSION));
+            auto_updates_title.set_text(lang.settings_auto_updates_label());
+            check_updates_btn.set_label(lang.menu_check_updates());
+
+            about_tagline_label.set_text(lang.about_tagline());
+            about_created_label.set_text(lang.about_created_by());
+            about_meta_label.set_text(&format!(
+                "GTK3 + WebKit2GTK 4.1  |  {}",
+                lang.about_license_label()
+            ));
+            repo_btn.set_label(lang.about_repo_btn());
+            issues_btn.set_label(lang.about_issues_btn());
+            close_btn.set_label(lang.settings_close());
+
+            syncing.set(true);
+            autostart_switch.set_active(crate::autostart::is_enabled());
+            auto_updates_switch.set_active(auto_updates);
+            syncing.set(false);
+        })
+    };
+
+    {
+        let mut st = state.borrow_mut();
+        st.settings_window = Some(settings_win.clone());
+        st.settings_refresher = Some(Rc::clone(&refresher));
+    }
+    refresher();
+
+    {
+        let state = Rc::clone(state);
+        en_btn.connect_clicked(move |_| set_language_pref(&state, Language::En));
+    }
+    {
+        let state = Rc::clone(state);
+        id_btn.connect_clicked(move |_| set_language_pref(&state, Language::Id));
+    }
+    {
+        let state = Rc::clone(state);
+        dl_change_btn.connect_clicked(move |_| show_change_downloads_dialog(&state));
+    }
+    {
+        let state = Rc::clone(state);
+        dl_reset_btn.connect_clicked(move |_| reset_downloads_to_default(&state));
+    }
+    {
+        let state = Rc::clone(state);
+        let syncing = Rc::clone(&syncing);
+        autostart_switch.connect_active_notify(move |sw| {
+            if syncing.get() {
+                return;
+            }
+            if sw.is_active() != crate::autostart::is_enabled() {
+                toggle_autostart(&state);
+                refresh_open_settings(&state);
+            }
+        });
+    }
+    {
+        let state = Rc::clone(state);
+        zoom_out_btn.connect_clicked(move |_| adjust_active_zoom(&state, -0.1));
+    }
+    {
+        let state = Rc::clone(state);
+        zoom_in_btn.connect_clicked(move |_| adjust_active_zoom(&state, 0.1));
+    }
+    {
+        let state = Rc::clone(state);
+        zoom_reset_btn.connect_clicked(move |_| reset_active_zoom(&state));
+    }
+    {
+        let state = Rc::clone(state);
+        rename_btn.connect_clicked(move |_| show_rename_profile_dialog(&state));
+    }
+    {
+        let state = Rc::clone(state);
+        move_left_btn.connect_clicked(move |_| move_active_profile(&state, -1));
+    }
+    {
+        let state = Rc::clone(state);
+        move_right_btn.connect_clicked(move |_| move_active_profile(&state, 1));
+    }
+    {
+        let state = Rc::clone(state);
+        clear_cache_btn.connect_clicked(move |_| clear_active_profile_cache(&state));
+    }
+    {
+        let state = Rc::clone(state);
+        unload_inactive_btn.connect_clicked(move |_| unload_inactive_profiles(&state));
+    }
+    {
+        let state = Rc::clone(state);
+        remove_btn.connect_clicked(move |_| show_remove_profile_dialog(&state));
+    }
+    {
+        let state = Rc::clone(state);
+        let syncing = Rc::clone(&syncing);
+        auto_updates_switch.connect_active_notify(move |sw| {
+            if syncing.get() {
+                return;
+            }
+            let current = state.borrow().config.borrow().auto_check_updates;
+            if sw.is_active() != current {
+                toggle_auto_check_updates(&state);
+            }
+        });
+    }
+    {
+        let state = Rc::clone(state);
+        check_updates_btn.connect_clicked(move |_| trigger_update_check(&state, false));
+    }
+    author_link_btn.connect_clicked(|_| open_external_url(AUTHOR_GITHUB_URL));
+    repo_btn.connect_clicked(|_| open_external_url(REPO_GITHUB_URL));
+    issues_btn.connect_clicked(|_| open_external_url(ISSUES_GITHUB_URL));
+
+    {
+        let win = settings_win.clone();
+        close_btn.connect_clicked(move |_| win.close());
+    }
+    settings_win.connect_key_press_event(|win, event| {
+        if event.keyval() == gdk::keys::constants::Escape {
+            win.close();
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    {
+        let state = Rc::clone(state);
+        settings_win.connect_destroy(move |_| {
+            let mut st = state.borrow_mut();
+            st.settings_window = None;
+            st.settings_refresher = None;
+        });
+    }
+
+    settings_win.show_all();
+    settings_win.present();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2234,6 +2692,8 @@ mod tests {
         assert!(dark.contains("placessidebar"));
         assert!(dark.contains("treeview.view"));
         assert!(dark.contains("filechooser"));
+        assert!(dark.contains("notebook"));
+        assert!(dark.contains("switch"));
 
         assert!(light.contains("headerbar"));
         assert!(light.contains("background-image: none;"));
@@ -2241,6 +2701,8 @@ mod tests {
         assert!(light.contains("placessidebar"));
         assert!(light.contains("treeview.view"));
         assert!(light.contains("filechooser"));
+        assert!(light.contains("notebook"));
+        assert!(light.contains("switch"));
 
         assert_ne!(dark, light);
     }

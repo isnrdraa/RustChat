@@ -65,10 +65,10 @@ impl Language {
         }
     }
 
-    pub fn tooltip_menu(self) -> &'static str {
+    pub fn tooltip_settings(self) -> &'static str {
         match self {
-            Self::En => "Profile & View Menu",
-            Self::Id => "Menu Profil & Tampilan",
+            Self::En => "Settings",
+            Self::Id => "Pengaturan",
         }
     }
 
@@ -144,17 +144,8 @@ impl Language {
 
     pub fn menu_change_downloads(self) -> &'static str {
         match self {
-            Self::En => "Change Downloads Folder...",
-            Self::Id => "Ubah Folder Download...",
-        }
-    }
-
-    pub fn menu_autostart(self, enabled: bool) -> &'static str {
-        match (self, enabled) {
-            (Self::En, true) => "Start on Login: On",
-            (Self::En, false) => "Start on Login: Off",
-            (Self::Id, true) => "Mulai Saat Login: Aktif",
-            (Self::Id, false) => "Mulai Saat Login: Nonaktif",
+            Self::En => "Change...",
+            Self::Id => "Ubah...",
         }
     }
 
@@ -165,40 +156,136 @@ impl Language {
         }
     }
 
-    pub fn menu_auto_check_updates(self, enabled: bool) -> &'static str {
-        match (self, enabled) {
-            (Self::En, true) => "Auto-Check Updates: ON",
-            (Self::En, false) => "Auto-Check Updates: OFF",
-            (Self::Id, true) => "Cek Update Otomatis: AKTIF",
-            (Self::Id, false) => "Cek Update Otomatis: NONAKTIF",
+    pub fn settings_title(self) -> &'static str {
+        match self {
+            Self::En => "Settings",
+            Self::Id => "Pengaturan",
         }
     }
 
-    pub fn menu_zoom_in(self) -> &'static str {
+    pub fn settings_close(self) -> &'static str {
         match self {
-            Self::En => "Zoom In (Ctrl++)",
-            Self::Id => "Perbesar (Ctrl++)",
+            Self::En => "Close",
+            Self::Id => "Tutup",
         }
     }
 
-    pub fn menu_zoom_out(self) -> &'static str {
+    pub fn settings_tab_general(self) -> &'static str {
         match self {
-            Self::En => "Zoom Out (Ctrl+-)",
-            Self::Id => "Perkecil (Ctrl+-)",
+            Self::En => "General",
+            Self::Id => "Umum",
         }
     }
 
-    pub fn menu_zoom_reset(self) -> &'static str {
+    pub fn settings_tab_profile(self) -> &'static str {
         match self {
-            Self::En => "Reset Zoom (Ctrl+0)",
-            Self::Id => "Reset Zoom (Ctrl+0)",
+            Self::En => "Profile",
+            Self::Id => "Profil",
         }
     }
 
-    pub fn menu_toggle_language(self) -> &'static str {
+    pub fn settings_tab_updates(self) -> &'static str {
         match self {
-            Self::En => "Language: English (Switch to Bahasa Indonesia)",
-            Self::Id => "Bahasa: Indonesia (Ganti ke English)",
+            Self::En => "Updates",
+            Self::Id => "Pembaruan",
+        }
+    }
+
+    pub fn settings_tab_about(self) -> &'static str {
+        match self {
+            Self::En => "About",
+            Self::Id => "Tentang",
+        }
+    }
+
+    pub fn settings_language_label(self) -> &'static str {
+        match self {
+            Self::En => "Language",
+            Self::Id => "Bahasa",
+        }
+    }
+
+    pub fn settings_downloads_label(self) -> &'static str {
+        match self {
+            Self::En => "Downloads Base Folder",
+            Self::Id => "Folder Dasar Download",
+        }
+    }
+
+    pub fn settings_autostart_label(self) -> &'static str {
+        match self {
+            Self::En => "Start on Login (minimized in tray)",
+            Self::Id => "Mulai Saat Login (tersembunyi di tray)",
+        }
+    }
+
+    pub fn settings_zoom_label(self) -> &'static str {
+        match self {
+            Self::En => "Page Zoom",
+            Self::Id => "Zoom Halaman",
+        }
+    }
+
+    pub fn settings_zoom_reset(self) -> &'static str {
+        match self {
+            Self::En => "Reset",
+            Self::Id => "Reset",
+        }
+    }
+
+    pub fn settings_active_profile_label(self, name: &str) -> String {
+        match self {
+            Self::En => format!("Active Profile: {name}"),
+            Self::Id => format!("Profil Aktif: {name}"),
+        }
+    }
+
+    pub fn settings_version_label(self, version: &str) -> String {
+        match self {
+            Self::En => format!("Installed Version: v{version}"),
+            Self::Id => format!("Versi Terpasang: v{version}"),
+        }
+    }
+
+    pub fn settings_auto_updates_label(self) -> &'static str {
+        match self {
+            Self::En => "Check for Updates Automatically",
+            Self::Id => "Periksa Pembaruan Otomatis",
+        }
+    }
+
+    pub fn about_tagline(self) -> &'static str {
+        match self {
+            Self::En => "Lightweight pure-Rust WhatsApp Web desktop client",
+            Self::Id => "Klien desktop WhatsApp Web ringan berbasis Rust murni",
+        }
+    }
+
+    pub fn about_created_by(self) -> &'static str {
+        match self {
+            Self::En => "Created by",
+            Self::Id => "Dibuat oleh",
+        }
+    }
+
+    pub fn about_license_label(self) -> &'static str {
+        match self {
+            Self::En => "License: MIT License",
+            Self::Id => "Lisensi: MIT License",
+        }
+    }
+
+    pub fn about_repo_btn(self) -> &'static str {
+        match self {
+            Self::En => "GitHub Repository",
+            Self::Id => "Repositori GitHub",
+        }
+    }
+
+    pub fn about_issues_btn(self) -> &'static str {
+        match self {
+            Self::En => "Report Issue",
+            Self::Id => "Laporkan Masalah",
         }
     }
 
@@ -672,7 +759,7 @@ mod tests {
         assert!(!en.tooltip_switch_to_light().is_empty());
         assert!(!id.tooltip_switch_to_light().is_empty());
         assert_ne!(en.tooltip_switch_to_light(), id.tooltip_switch_to_light());
-        assert_ne!(en.menu_toggle_language(), id.menu_toggle_language());
+        assert_ne!(en.tooltip_settings(), id.tooltip_settings());
         assert_ne!(en.banner_language_switched(), id.banner_language_switched());
         assert_ne!(en.err_min_one_profile(), id.err_min_one_profile());
         assert_ne!(
@@ -721,9 +808,6 @@ mod tests {
             en.banner_cache_cleared("Work"),
             id.banner_cache_cleared("Work")
         );
-        assert_ne!(en.menu_autostart(true), id.menu_autostart(true));
-        assert_ne!(en.menu_autostart(false), id.menu_autostart(false));
-        assert_ne!(en.menu_autostart(true), en.menu_autostart(false));
         assert_ne!(
             en.banner_autostart_enabled(),
             id.banner_autostart_enabled()
@@ -750,19 +834,36 @@ mod tests {
             );
         }
         assert_ne!(en.menu_check_updates(), id.menu_check_updates());
-        assert_ne!(
-            en.menu_auto_check_updates(true),
-            id.menu_auto_check_updates(true)
-        );
-        assert_ne!(
-            en.menu_auto_check_updates(false),
-            id.menu_auto_check_updates(false)
-        );
-        assert_ne!(
-            en.menu_auto_check_updates(true),
-            en.menu_auto_check_updates(false)
-        );
         assert_ne!(en.btn_update_now(), id.btn_update_now());
+        assert_ne!(en.settings_title(), id.settings_title());
+        assert_ne!(en.settings_close(), id.settings_close());
+        assert_ne!(en.settings_tab_general(), id.settings_tab_general());
+        assert_ne!(en.settings_tab_profile(), id.settings_tab_profile());
+        assert_ne!(en.settings_tab_updates(), id.settings_tab_updates());
+        assert_ne!(en.settings_tab_about(), id.settings_tab_about());
+        assert_ne!(en.settings_language_label(), id.settings_language_label());
+        assert_ne!(en.settings_downloads_label(), id.settings_downloads_label());
+        assert_ne!(en.settings_autostart_label(), id.settings_autostart_label());
+        assert_ne!(en.settings_zoom_label(), id.settings_zoom_label());
+        assert!(!en.settings_zoom_reset().is_empty());
+        assert!(!id.settings_zoom_reset().is_empty());
+        assert_ne!(
+            en.settings_active_profile_label("Work"),
+            id.settings_active_profile_label("Work")
+        );
+        assert_ne!(
+            en.settings_version_label("1.2.1"),
+            id.settings_version_label("1.2.1")
+        );
+        assert_ne!(
+            en.settings_auto_updates_label(),
+            id.settings_auto_updates_label()
+        );
+        assert_ne!(en.about_tagline(), id.about_tagline());
+        assert_ne!(en.about_created_by(), id.about_created_by());
+        assert_ne!(en.about_license_label(), id.about_license_label());
+        assert_ne!(en.about_repo_btn(), id.about_repo_btn());
+        assert_ne!(en.about_issues_btn(), id.about_issues_btn());
         assert_ne!(
             en.banner_update_available("1.2.0"),
             id.banner_update_available("1.2.0")

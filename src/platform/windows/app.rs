@@ -3,6 +3,7 @@ use super::tray::{WindowsTray, TRAY_QUIT_ID, TRAY_TOGGLE_ID};
 use crate::config::{
     profile_data_dir, unique_download_path, AppConfig, ThemeMode,
 };
+use crate::i18n::Language;
 use crate::updater::{self, UpdateCheckOutcome, UpdateInfo, UpdateInstallOutcome};
 use crate::web_common::{
     background_throttle_script, is_whatsapp_internal_url, parse_unread_count, privacy_blur_script,
@@ -21,9 +22,9 @@ use std::rc::Rc;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
+use tao::platform::windows::WindowBuilderExtWindows;
 use tao::window::{Icon, Theme, Window, WindowBuilder};
-use tray_icon::menu::{ContextMenu, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::MenuEvent;
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -33,21 +34,7 @@ use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
 
 const WINDOW_CLASS_NAME: &str = "id.rustchat.App";
 const SINGLE_INSTANCE_MUTEX: &str = "Local\\id.rustchat.App";
-
-const MENU_RENAME: &str = "menu.rename";
-const MENU_REMOVE: &str = "menu.remove";
-const MENU_MOVE_LEFT: &str = "menu.move_left";
-const MENU_MOVE_RIGHT: &str = "menu.move_right";
-const MENU_CLEAR_CACHE: &str = "menu.clear_cache";
-const MENU_UNLOAD_INACTIVE: &str = "menu.unload_inactive";
-const MENU_CHANGE_DOWNLOADS: &str = "menu.change_downloads";
-const MENU_AUTOSTART: &str = "menu.autostart";
-const MENU_CHECK_UPDATES: &str = "menu.check_updates";
-const MENU_AUTO_UPDATES: &str = "menu.auto_updates";
-const MENU_ZOOM_IN: &str = "menu.zoom_in";
-const MENU_ZOOM_OUT: &str = "menu.zoom_out";
-const MENU_ZOOM_RESET: &str = "menu.zoom_reset";
-const MENU_LANG: &str = "menu.lang";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug)]
 pub enum AppEvent {
@@ -67,7 +54,6 @@ pub enum AppEvent {
     },
     TrayToggle,
     TrayQuit,
-    MenuAction(String),
     NotificationClicked(String),
     UpdateCheckFinished {
         outcome: UpdateCheckOutcome,
@@ -90,7 +76,22 @@ enum TopbarMessage {
     OpenDownloads,
     OpenLastDownload,
     InstallUpdate,
-    OpenMenu,
+    OpenSettings,
+    SetLanguage { code: String },
+    ChangeDownloads,
+    ResetDownloads,
+    ToggleAutostart,
+    ToggleAutoUpdates,
+    CheckUpdates,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    OpenRenameModal,
+    OpenRemoveModal,
+    MoveProfile { delta: isize },
+    ClearCache,
+    UnloadInactive,
+    OpenExternalUrl { url: String },
     ModalExpand { open: bool },
     TopbarReady,
     Shortcut { action: String, index: Option<usize> },
@@ -118,6 +119,7 @@ struct AppState {
     unread_counts: HashMap<String, u32>,
     privacy_blur: bool,
     modal_open: bool,
+    settings_open: bool,
     last_download_dir: Option<PathBuf>,
     pending_update: Option<UpdateInfo>,
     update_in_progress: bool,
@@ -157,8 +159,6 @@ pub fn run(opts: CliOptions) -> ExitCode {
                 let _ = menu_proxy.send_event(AppEvent::TrayToggle);
             } else if id == TRAY_QUIT_ID {
                 let _ = menu_proxy.send_event(AppEvent::TrayQuit);
-            } else {
-                let _ = menu_proxy.send_event(AppEvent::MenuAction(id));
             }
         })));
     }
@@ -223,6 +223,7 @@ pub fn run(opts: CliOptions) -> ExitCode {
         unread_counts: HashMap::new(),
         privacy_blur: false,
         modal_open: false,
+        settings_open: false,
         last_download_dir: None,
         pending_update: None,
         update_in_progress: false,
@@ -323,7 +324,6 @@ pub fn run(opts: CliOptions) -> ExitCode {
                     save_window_size(&state);
                     *control_flow = ControlFlow::Exit;
                 }
-                AppEvent::MenuAction(id) => handle_menu_action(&mut state, &id),
                 AppEvent::NotificationClicked(profile_id) => {
                     show_and_focus_window(&mut state);
                     let exists = state
@@ -739,9 +739,57 @@ fn handle_topbar_ipc(state: &mut AppState, raw: &str) {
             }
         }
         TopbarMessage::InstallUpdate => start_update_install(state),
-        TopbarMessage::OpenMenu => show_popup_menu(state),
+        TopbarMessage::OpenSettings => open_settings(state),
+        TopbarMessage::SetLanguage { code } => {
+            let Some(next) = Language::from_str_code(&code) else {
+                return;
+            };
+            let save_res = {
+                let mut cfg = state.config.borrow_mut();
+                if cfg.language == Some(next) {
+                    return;
+                }
+                cfg.language = Some(next);
+                cfg.save()
+            };
+            if let Err(err) = save_res {
+                show_error_modal(state, &err.localized(next));
+                return;
+            }
+            if let Some(ref mut tray) = state.tray {
+                tray.set_language(next);
+            }
+            push_topbar_state(state, Some(next.banner_language_switched()), false);
+            refresh_settings_if_open(state);
+        }
+        TopbarMessage::ChangeDownloads => choose_downloads_folder(state),
+        TopbarMessage::ResetDownloads => reset_downloads_folder(state),
+        TopbarMessage::ToggleAutostart => toggle_autostart(state),
+        TopbarMessage::ToggleAutoUpdates => toggle_auto_check_updates(state),
+        TopbarMessage::CheckUpdates => trigger_update_check(state, false),
+        TopbarMessage::ZoomIn => adjust_zoom(state, 0.1),
+        TopbarMessage::ZoomOut => adjust_zoom(state, -0.1),
+        TopbarMessage::ZoomReset => reset_zoom(state),
+        TopbarMessage::OpenRenameModal => show_rename_modal(state),
+        TopbarMessage::OpenRemoveModal => show_remove_modal(state),
+        TopbarMessage::MoveProfile { delta } => move_active_profile(state, delta),
+        TopbarMessage::ClearCache => clear_active_profile_cache(state),
+        TopbarMessage::UnloadInactive => unload_inactive_profiles(state),
+        TopbarMessage::OpenExternalUrl { url } => {
+            if matches!(
+                url.as_str(),
+                "https://github.com/isnrdraa"
+                    | "https://github.com/isnrdraa/RustChat"
+                    | "https://github.com/isnrdraa/RustChat/issues"
+            ) {
+                open_external_url(&url);
+            }
+        }
         TopbarMessage::ModalExpand { open } => {
             state.modal_open = open;
+            if !open {
+                state.settings_open = false;
+            }
             relayout_webviews(state);
             if !open {
                 let active_id = state.config.borrow().active_profile_id.clone();
@@ -825,98 +873,68 @@ fn handle_shortcut(state: &mut AppState, action: &str, index: Option<usize>) {
     }
 }
 
-fn handle_menu_action(state: &mut AppState, id: &str) {
-    match id {
-        MENU_RENAME => {
-            let (lang, current_name) = {
-                let cfg = state.config.borrow();
-                let name = cfg
-                    .profiles
-                    .iter()
-                    .find(|p| p.id == cfg.active_profile_id)
-                    .map(|p| p.name.clone())
-                    .unwrap_or_default();
-                (cfg.resolved_language(), name)
-            };
-            open_modal(
-                state,
-                json!({
-                    "kind": "rename",
-                    "title": lang.dialog_rename_title(),
-                    "body": lang.dialog_rename_prompt(),
-                    "showInput": true,
-                    "initialValue": current_name,
-                    "showCancel": true,
-                    "cancelLabel": lang.dialog_cancel(),
-                    "confirmLabel": lang.dialog_rename_confirm(),
-                    "danger": false
-                }),
-            );
-        }
-        MENU_REMOVE => {
-            let (lang, count, name, dl_dir) = {
-                let cfg = state.config.borrow();
-                let id = &cfg.active_profile_id;
-                let name = cfg
-                    .profiles
-                    .iter()
-                    .find(|p| p.id == *id)
-                    .map(|p| p.name.clone())
-                    .unwrap_or_else(|| id.clone());
-                (
-                    cfg.resolved_language(),
-                    cfg.profiles.len(),
-                    name,
-                    cfg.profile_download_dir(id),
-                )
-            };
-            if count <= 1 {
-                show_error_modal(state, lang.err_min_one_profile());
-                return;
-            }
-            open_modal(
-                state,
-                json!({
-                    "kind": "remove",
-                    "title": lang.dialog_remove_title(&name),
-                    "body": lang.dialog_remove_body(&dl_dir),
-                    "showInput": false,
-                    "initialValue": "",
-                    "showCancel": true,
-                    "cancelLabel": lang.dialog_cancel(),
-                    "confirmLabel": lang.dialog_remove_confirm(),
-                    "danger": true
-                }),
-            );
-        }
-        MENU_MOVE_LEFT => move_active_profile(state, -1),
-        MENU_MOVE_RIGHT => move_active_profile(state, 1),
-        MENU_CLEAR_CACHE => clear_active_profile_cache(state),
-        MENU_UNLOAD_INACTIVE => unload_inactive_profiles(state),
-        MENU_CHANGE_DOWNLOADS => choose_downloads_folder(state),
-        MENU_AUTOSTART => toggle_autostart(state),
-        MENU_CHECK_UPDATES => trigger_update_check(state, false),
-        MENU_AUTO_UPDATES => toggle_auto_check_updates(state),
-        MENU_ZOOM_IN => adjust_zoom(state, 0.1),
-        MENU_ZOOM_OUT => adjust_zoom(state, -0.1),
-        MENU_ZOOM_RESET => reset_zoom(state),
-        MENU_LANG => {
-            let next = {
-                let mut cfg = state.config.borrow_mut();
-                let next = cfg.resolved_language().toggle();
-                cfg.language = Some(next);
-                if let Err(err) = cfg.save() {
-                    eprintln!("{}", err.localized(next));
-                }
-                next
-            };
-            if let Some(ref mut tray) = state.tray {
-                tray.set_language(next);
-            }
-            push_topbar_state(state, Some(next.banner_language_switched()), false);
-        }
-        _ => {}
+fn show_rename_modal(state: &mut AppState) {
+    let (lang, current_name) = {
+        let cfg = state.config.borrow();
+        let name = cfg
+            .profiles
+            .iter()
+            .find(|p| p.id == cfg.active_profile_id)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        (cfg.resolved_language(), name)
+    };
+    open_modal(
+        state,
+        json!({
+            "kind": "rename",
+            "title": lang.dialog_rename_title(),
+            "body": lang.dialog_rename_prompt(),
+            "showInput": true,
+            "initialValue": current_name,
+            "showCancel": true,
+            "cancelLabel": lang.dialog_cancel(),
+            "confirmLabel": lang.dialog_rename_confirm(),
+            "danger": false
+        }),
+    );
+}
+
+fn show_remove_modal(state: &mut AppState) {
+    let (lang, count, name, dl_dir) = {
+        let cfg = state.config.borrow();
+        let id = &cfg.active_profile_id;
+        let name = cfg
+            .profiles
+            .iter()
+            .find(|p| p.id == *id)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| id.clone());
+        (
+            cfg.resolved_language(),
+            cfg.profiles.len(),
+            name,
+            cfg.profile_download_dir(id),
+        )
+    };
+    if count <= 1 {
+        show_error_modal(state, lang.err_min_one_profile());
+        return;
     }
+    open_modal(
+        state,
+        json!({
+            "kind": "remove",
+            "title": lang.dialog_remove_title(&name),
+            "body": lang.dialog_remove_body(&dl_dir),
+            "showInput": false,
+            "initialValue": "",
+            "showCancel": true,
+            "cancelLabel": lang.dialog_cancel(),
+            "confirmLabel": lang.dialog_remove_confirm(),
+            "danger": true
+        }),
+    );
 }
 
 fn move_active_profile(state: &mut AppState, delta: isize) {
@@ -927,7 +945,10 @@ fn move_active_profile(state: &mut AppState, delta: isize) {
         (lang, cfg.move_profile(&active_id, delta))
     };
     match res {
-        Ok(true) => push_topbar_state(state, None, false),
+        Ok(true) => {
+            push_topbar_state(state, None, false);
+            refresh_settings_if_open(state);
+        }
         Ok(false) => {}
         Err(err) => show_error_modal(state, &err.localized(lang)),
     }
@@ -972,6 +993,7 @@ fn unload_inactive_profiles(state: &mut AppState) {
     } else {
         push_topbar_state(state, Some(lang.banner_no_inactive_profiles()), false);
     }
+    refresh_settings_if_open(state);
 }
 
 fn choose_downloads_folder(state: &mut AppState) {
@@ -1000,6 +1022,22 @@ fn choose_downloads_folder(state: &mut AppState) {
             state.last_download_dir = Some(picked.clone());
             let msg = lang.banner_downloads_updated(&picked);
             push_topbar_state(state, Some(&msg), true);
+            refresh_settings_if_open(state);
+        }
+        Err(err) => show_error_modal(state, &err.localized(lang)),
+    }
+}
+
+fn reset_downloads_folder(state: &mut AppState) {
+    let lang = state.config.borrow().resolved_language();
+    let res = state.config.borrow_mut().set_download_base_dir(None);
+    match res {
+        Ok(()) => {
+            let resolved = state.config.borrow().resolved_download_base_dir();
+            state.last_download_dir = Some(resolved.clone());
+            let msg = lang.banner_downloads_updated(&resolved);
+            push_topbar_state(state, Some(&msg), true);
+            refresh_settings_if_open(state);
         }
         Err(err) => show_error_modal(state, &err.localized(lang)),
     }
@@ -1016,109 +1054,9 @@ fn toggle_autostart(state: &mut AppState) {
                 lang.banner_autostart_disabled()
             };
             push_topbar_state(state, Some(msg), false);
+            refresh_settings_if_open(state);
         }
         Err(err) => show_error_modal(state, &err),
-    }
-}
-
-fn show_popup_menu(state: &AppState) {
-    let lang = state.config.borrow().resolved_language();
-    let rename = MenuItem::with_id(MenuId::new(MENU_RENAME), lang.menu_rename_profile(), true, None);
-    let remove = MenuItem::with_id(MenuId::new(MENU_REMOVE), lang.menu_remove_profile(), true, None);
-    let move_left = MenuItem::with_id(
-        MenuId::new(MENU_MOVE_LEFT),
-        lang.menu_move_profile_left(),
-        true,
-        None,
-    );
-    let move_right = MenuItem::with_id(
-        MenuId::new(MENU_MOVE_RIGHT),
-        lang.menu_move_profile_right(),
-        true,
-        None,
-    );
-    let clear_cache = MenuItem::with_id(
-        MenuId::new(MENU_CLEAR_CACHE),
-        lang.menu_clear_cache(),
-        true,
-        None,
-    );
-    let unload_inactive = MenuItem::with_id(
-        MenuId::new(MENU_UNLOAD_INACTIVE),
-        lang.menu_unload_inactive_profiles(),
-        true,
-        None,
-    );
-    let sep1 = PredefinedMenuItem::separator();
-    let change_downloads = MenuItem::with_id(
-        MenuId::new(MENU_CHANGE_DOWNLOADS),
-        lang.menu_change_downloads(),
-        true,
-        None,
-    );
-    let autostart = MenuItem::with_id(
-        MenuId::new(MENU_AUTOSTART),
-        lang.menu_autostart(crate::autostart::is_enabled()),
-        true,
-        None,
-    );
-    let check_updates = MenuItem::with_id(
-        MenuId::new(MENU_CHECK_UPDATES),
-        lang.menu_check_updates(),
-        true,
-        None,
-    );
-    let auto_updates = MenuItem::with_id(
-        MenuId::new(MENU_AUTO_UPDATES),
-        lang.menu_auto_check_updates(state.config.borrow().auto_check_updates),
-        true,
-        None,
-    );
-    let sep2 = PredefinedMenuItem::separator();
-    let zoom_in = MenuItem::with_id(MenuId::new(MENU_ZOOM_IN), lang.menu_zoom_in(), true, None);
-    let zoom_out = MenuItem::with_id(MenuId::new(MENU_ZOOM_OUT), lang.menu_zoom_out(), true, None);
-    let zoom_reset =
-        MenuItem::with_id(MenuId::new(MENU_ZOOM_RESET), lang.menu_zoom_reset(), true, None);
-    let sep3 = PredefinedMenuItem::separator();
-    let lang_item = MenuItem::with_id(MenuId::new(MENU_LANG), lang.menu_toggle_language(), true, None);
-
-    if let Ok(menu) = Menu::with_items(&[
-        &rename,
-        &remove,
-        &move_left,
-        &move_right,
-        &clear_cache,
-        &unload_inactive,
-        &sep1,
-        &change_downloads,
-        &autostart,
-        &check_updates,
-        &auto_updates,
-        &sep2,
-        &zoom_in,
-        &zoom_out,
-        &zoom_reset,
-        &sep3,
-        &lang_item,
-    ]) {
-        let hwnd = state.window.hwnd();
-        let size = state.window.inner_size();
-        let pos = tray_icon::menu::dpi::Position::Physical(
-            tray_icon::menu::dpi::PhysicalPosition::new(
-                (size.width as i32 - 16).max(0),
-                topbar_physical_height(&state.window),
-            ),
-        );
-        unsafe {
-            menu.show_context_menu_for_hwnd(hwnd, Some(pos));
-        }
-    }
-}
-
-fn reload_active(state: &AppState) {
-    let active_id = state.config.borrow().active_profile_id.clone();
-    if let Some(pv) = state.profile_views.get(&active_id) {
-        let _ = pv.webview.reload();
     }
 }
 
@@ -1128,6 +1066,7 @@ fn adjust_zoom(state: &mut AppState, delta: f64) {
         pv.zoom = (pv.zoom + delta).clamp(0.5, 2.5);
         let _ = pv.webview.zoom(pv.zoom);
     }
+    refresh_settings_if_open(state);
 }
 
 fn reset_zoom(state: &mut AppState) {
@@ -1136,6 +1075,7 @@ fn reset_zoom(state: &mut AppState) {
         pv.zoom = 1.0;
         let _ = pv.webview.zoom(1.0);
     }
+    refresh_settings_if_open(state);
 }
 
 fn toggle_blur(state: &mut AppState) {
@@ -1169,11 +1109,97 @@ fn toggle_theme(state: &mut AppState) {
     push_topbar_state(state, None, false);
 }
 
+fn reload_active(state: &AppState) {
+    let active_id = state.config.borrow().active_profile_id.clone();
+    if let Some(pv) = state.profile_views.get(&active_id) {
+        let _ = pv.webview.reload();
+    }
+}
+
 fn open_modal(state: &mut AppState, modal_json: serde_json::Value) {
+    state.settings_open = false;
     state.modal_open = true;
     relayout_webviews(state);
     let _ = state.topbar_webview.focus();
     let js = format!("window.rustchatOpenModal({modal_json});");
+    let _ = state.topbar_webview.evaluate_script(&js);
+}
+
+fn build_settings_json(state: &AppState) -> serde_json::Value {
+    let cfg = state.config.borrow();
+    let lang = cfg.resolved_language();
+    let active_id = &cfg.active_profile_id;
+    let active_name = cfg
+        .profiles
+        .iter()
+        .find(|p| p.id == *active_id)
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "Default".to_string());
+    let zoom = state
+        .profile_views
+        .get(active_id)
+        .map(|pv| pv.zoom)
+        .unwrap_or(1.0);
+    let lang_code = match lang {
+        Language::En => "en",
+        Language::Id => "id",
+    };
+
+    json!({
+        "version": APP_VERSION,
+        "title": lang.settings_title(),
+        "closeLabel": lang.settings_close(),
+        "tabGeneral": lang.settings_tab_general(),
+        "tabProfile": lang.settings_tab_profile(),
+        "tabUpdates": lang.settings_tab_updates(),
+        "tabAbout": lang.settings_tab_about(),
+        "langCode": lang_code,
+        "langLabel": lang.settings_language_label(),
+        "downloadsLabel": lang.settings_downloads_label(),
+        "downloadsDir": cfg.resolved_download_base_dir().display().to_string(),
+        "downloadsChange": lang.menu_change_downloads(),
+        "downloadsReset": lang.dialog_reset_default(),
+        "autostartLabel": lang.settings_autostart_label(),
+        "autostart": crate::autostart::is_enabled(),
+        "zoomLabel": lang.settings_zoom_label(),
+        "zoomPercent": (zoom * 100.0).round() as i32,
+        "zoomReset": lang.settings_zoom_reset(),
+        "activeProfileLabel": lang.settings_active_profile_label(&active_name),
+        "renameLabel": lang.menu_rename_profile(),
+        "moveLeftLabel": lang.menu_move_profile_left(),
+        "moveRightLabel": lang.menu_move_profile_right(),
+        "clearCacheLabel": lang.menu_clear_cache(),
+        "unloadInactiveLabel": lang.menu_unload_inactive_profiles(),
+        "removeLabel": lang.menu_remove_profile(),
+        "canRemoveProfile": cfg.profiles.len() > 1,
+        "versionLabel": lang.settings_version_label(APP_VERSION),
+        "autoUpdatesLabel": lang.settings_auto_updates_label(),
+        "autoCheckUpdates": cfg.auto_check_updates,
+        "checkUpdatesLabel": lang.menu_check_updates(),
+        "aboutTagline": lang.about_tagline(),
+        "aboutCreatedBy": lang.about_created_by(),
+        "aboutLicense": lang.about_license_label(),
+        "aboutRepoBtn": lang.about_repo_btn(),
+        "aboutIssuesBtn": lang.about_issues_btn(),
+    })
+}
+
+fn open_settings(state: &mut AppState) {
+    state.settings_open = true;
+    state.modal_open = true;
+    relayout_webviews(state);
+    let _ = state.topbar_webview.focus();
+    let payload = build_settings_json(state);
+    let js = format!("window.rustchatOpenSettings({payload});");
+    let _ = state.topbar_webview.evaluate_script(&js);
+}
+
+fn refresh_settings_if_open(state: &AppState) {
+    if !state.settings_open {
+        return;
+    }
+    let payload = build_settings_json(state);
+    let js = format!("window.rustchatRefreshSettings({payload});");
     let _ = state.topbar_webview.evaluate_script(&js);
 }
 
@@ -1259,7 +1285,7 @@ fn push_topbar_status(state: &AppState, status: Option<TopbarStatus<'_>>) {
             "add": lang.tooltip_add_profile(),
             "reload": lang.tooltip_reload(),
             "downloads": lang.tooltip_open_downloads(),
-            "menu": lang.tooltip_menu(),
+            "settings": lang.tooltip_settings(),
             "blur": if state.privacy_blur {
                 lang.tooltip_disable_privacy_blur()
             } else {
@@ -1383,6 +1409,7 @@ fn toggle_auto_check_updates(state: &mut AppState) {
         lang.banner_auto_check_updates_disabled()
     };
     push_topbar_state(state, Some(msg), false);
+    refresh_settings_if_open(state);
 }
 
 fn sync_window_title_and_tray(state: &mut AppState) {
