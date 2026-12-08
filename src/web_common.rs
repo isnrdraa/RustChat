@@ -120,12 +120,23 @@ pub fn privacy_blur_script(enabled: bool) -> String {
       '#pane-side [role="listitem"],',
       '#pane-side [role="row"],',
       '#main header,',
-      '#main [role="row"],',
+      '#main [role="row"] {',
+      '  filter: blur(5px) !important;',
+      '  contain: layout style paint;',
+      '  transform: translateZ(0);',
+      '  backface-visibility: hidden;',
+      '}',
       '#main footer [contenteditable="true"],',
       '[data-animate-media-viewer="true"] img,',
       '[data-animate-media-viewer="true"] video {',
-      '  filter: blur(7px) !important;',
-      '  transition: filter 120ms ease !important;',
+      '  filter: blur(5px) !important;',
+      '  transform: translateZ(0);',
+      '}',
+      '#pane-side [role="listitem"] [role="row"],',
+      '#pane-side [role="row"] [role="listitem"] {',
+      '  filter: none !important;',
+      '  contain: none !important;',
+      '  transform: none !important;',
       '}',
       '#pane-side [role="listitem"]:hover,',
       '#pane-side [role="row"]:hover,',
@@ -326,7 +337,11 @@ mod tests {
     fn test_privacy_blur_script() {
         let on_js = privacy_blur_script(true);
         assert!(on_js.contains("rustchat-privacy-blur"));
-        assert!(on_js.contains("blur(7px)"));
+        assert!(on_js.contains("blur(5px)"));
+        assert!(on_js.contains("contain: layout style paint"));
+        assert!(on_js.contains("translateZ(0)"));
+        assert!(!on_js.contains("transition: filter"));
+        assert!(on_js.contains("#pane-side [role=\"listitem\"] [role=\"row\"]"));
         assert!(on_js.contains(":hover"));
         assert!(on_js.contains("#pane-side"));
         assert!(on_js.contains("#main [role=\"row\"]"));
@@ -335,7 +350,7 @@ mod tests {
 
         let off_js = privacy_blur_script(false);
         assert!(off_js.contains("rustchat-privacy-blur"));
-        assert!(!off_js.contains("blur(7px)"));
+        assert!(!off_js.contains("blur(5px)"));
     }
 
     #[test]
