@@ -3,8 +3,8 @@ use crate::i18n::Language;
 use crate::updater::{self, UpdateCheckOutcome, UpdateInfo, UpdateInstallOutcome};
 use super::tray::{TrayCommand, TrayHandle};
 use super::webview::{
-    apply_webview_privacy_blur, apply_webview_theme, clear_webview_cache, create_profile_webview,
-    open_directory, open_external_url,
+    apply_webview_background_throttle, apply_webview_privacy_blur, apply_webview_theme,
+    clear_webview_cache, create_profile_webview, open_directory, open_external_url,
 };
 use gdk::prelude::*;
 use gtk::prelude::*;
@@ -511,6 +511,7 @@ pub fn build_ui(
     {
         let state = Rc::clone(&state);
         window.connect_show(move |_| {
+            set_background_throttled(&state, false);
             if let Some(tray) = state.borrow().tray.clone() {
                 tray.set_window_visible(true);
             }
@@ -520,6 +521,7 @@ pub fn build_ui(
     {
         let state = Rc::clone(&state);
         window.connect_hide(move |_| {
+            set_background_throttled(&state, true);
             if let Some(tray) = state.borrow().tray.clone() {
                 tray.set_window_visible(false);
             }
@@ -665,6 +667,13 @@ fn set_privacy_blur(state: &Rc<RefCell<UiState>>, enabled: bool) {
     update_privacy_button_ui(&privacy_btn, enabled, lang);
     for wv in webviews {
         apply_webview_privacy_blur(&wv, enabled);
+    }
+}
+
+fn set_background_throttled(state: &Rc<RefCell<UiState>>, paused: bool) {
+    let webviews: Vec<WebView> = state.borrow().loaded_webviews.values().cloned().collect();
+    for wv in webviews {
+        apply_webview_background_throttle(&wv, paused);
     }
 }
 

@@ -171,6 +171,51 @@ pub fn privacy_blur_script(enabled: bool) -> String {
     }
 }
 
+/// Pauses or resumes CSS animations, transitions, and muted/looping inline videos
+/// while the window is hidden in the system tray to lower background CPU usage.
+pub fn background_throttle_script(paused: bool) -> String {
+    if paused {
+        r#"(function() {
+  try {
+    var id = 'rustchat-bg-pause';
+    var style = document.getElementById(id);
+    if (!style) {
+      style = document.createElement('style');
+      style.id = id;
+      style.textContent = '*, *::before, *::after { animation-play-state: paused !important; transition: none !important; }';
+      (document.head || document.documentElement).appendChild(style);
+    }
+    var videos = document.querySelectorAll('video');
+    for (var i = 0; i < videos.length; i++) {
+      var v = videos[i];
+      if (!v.paused && (v.muted || v.loop)) {
+        v.setAttribute('data-rustchat-paused', '1');
+        v.pause();
+      }
+    }
+  } catch (_) {}
+})();"#
+            .to_string()
+    } else {
+        r#"(function() {
+  try {
+    var existing = document.getElementById('rustchat-bg-pause');
+    if (existing) {
+      existing.remove();
+    }
+    var videos = document.querySelectorAll('video[data-rustchat-paused="1"]');
+    for (var i = 0; i < videos.length; i++) {
+      var v = videos[i];
+      v.removeAttribute('data-rustchat-paused');
+      var p = v.play();
+      if (p && typeof p.catch === 'function') p.catch(function() {});
+    }
+  } catch (_) {}
+})();"#
+            .to_string()
+    }
+}
+
 /// Sends a desktop notification on a background thread and notifies `on_click_tx`
 /// with `profile_id` when the user clicks the notification.
 pub fn send_desktop_notification(
@@ -363,5 +408,17 @@ mod tests {
         assert_eq!(unread.len(), 32 * 32 * 4);
         assert_eq!(hi_res.len(), 64 * 64 * 4);
         assert_ne!(normal, unread);
+    }
+
+    #[test]
+    fn test_background_throttle_script() {
+        let pause_js = background_throttle_script(true);
+        assert!(pause_js.contains("rustchat-bg-pause"));
+        assert!(pause_js.contains("animation-play-state: paused"));
+        assert!(pause_js.contains("data-rustchat-paused"));
+
+        let resume_js = background_throttle_script(false);
+        assert!(resume_js.contains("rustchat-bg-pause"));
+        assert!(resume_js.contains("removeAttribute('data-rustchat-paused')"));
     }
 }

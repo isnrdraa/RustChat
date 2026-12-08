@@ -5,8 +5,9 @@ use crate::config::{
 };
 use crate::updater::{self, UpdateCheckOutcome, UpdateInfo, UpdateInstallOutcome};
 use crate::web_common::{
-    is_whatsapp_internal_url, parse_unread_count, privacy_blur_script, render_app_icon_rgba,
-    send_desktop_notification, theme_sync_script, WHATSAPP_URL, WINDOWS_USER_AGENT,
+    background_throttle_script, is_whatsapp_internal_url, parse_unread_count, privacy_blur_script,
+    render_app_icon_rgba, send_desktop_notification, theme_sync_script, WHATSAPP_URL,
+    WINDOWS_USER_AGENT,
 };
 use crate::CliOptions;
 use serde::Deserialize;
@@ -253,9 +254,12 @@ pub fn run(opts: CliOptions) -> ExitCode {
                 ..
             } => {
                 save_window_size(&state);
-                if let Some(ref mut tray) = state.tray {
+                if state.tray.is_some() {
+                    set_background_throttled(&state, true);
                     state.window.set_visible(false);
-                    tray.set_window_visible(false);
+                    if let Some(ref mut tray) = state.tray {
+                        tray.set_window_visible(false);
+                    }
                 } else {
                     *control_flow = ControlFlow::Exit;
                 }
@@ -305,6 +309,7 @@ pub fn run(opts: CliOptions) -> ExitCode {
                 AppEvent::TrayToggle => {
                     let visible = state.window.is_visible();
                     if visible {
+                        set_background_throttled(&state, true);
                         state.window.set_visible(false);
                         if let Some(ref mut tray) = state.tray {
                             tray.set_window_visible(false);
@@ -390,10 +395,18 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 }
 
 fn show_and_focus_window(state: &mut AppState) {
+    set_background_throttled(state, false);
     state.window.set_visible(true);
     state.window.set_focus();
     if let Some(ref mut tray) = state.tray {
         tray.set_window_visible(true);
+    }
+}
+
+fn set_background_throttled(state: &AppState, paused: bool) {
+    let script = background_throttle_script(paused);
+    for pv in state.profile_views.values() {
+        let _ = pv.webview.evaluate_script(&script);
     }
 }
 

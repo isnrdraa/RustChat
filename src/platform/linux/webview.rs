@@ -2,8 +2,8 @@ use crate::config::{
     profile_cache_dir, profile_data_dir, unique_download_path, AppConfig, ThemeMode,
 };
 use crate::web_common::{
-    is_whatsapp_internal_url, parse_unread_count, privacy_blur_script, send_desktop_notification,
-    theme_sync_script, LINUX_USER_AGENT, WHATSAPP_URL,
+    background_throttle_script, is_whatsapp_internal_url, parse_unread_count, privacy_blur_script,
+    send_desktop_notification, theme_sync_script, LINUX_USER_AGENT, WHATSAPP_URL,
 };
 use gio::prelude::*;
 use gtk::prelude::*;
@@ -636,6 +636,12 @@ pub fn apply_webview_theme(webview: &WebView, theme: ThemeMode, allow_reload_fal
 /// Applies or removes the privacy blur CSS overlay in a loaded WebView.
 pub fn apply_webview_privacy_blur(webview: &WebView, enabled: bool) {
     let script = privacy_blur_script(enabled);
+    webview.run_javascript(&script, gio::Cancellable::NONE, |_| {});
+}
+
+/// Pauses or resumes non-essential WebView animations and inline looping media while hidden in tray.
+pub fn apply_webview_background_throttle(webview: &WebView, paused: bool) {
+    let script = background_throttle_script(paused);
     webview.run_javascript(&script, gio::Cancellable::NONE, |_| {});
 }
 
