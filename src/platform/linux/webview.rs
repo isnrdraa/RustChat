@@ -16,11 +16,12 @@ use std::time::{Duration, UNIX_EPOCH};
 use webkit2gtk::{
     CacheModel, CookieAcceptPolicy, CookieManagerExt, CookiePersistentStorage,
     DeviceInfoPermissionRequest, DownloadExt, HardwareAccelerationPolicy, LoadEvent,
-    NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, NotificationExt,
-    NotificationPermissionRequest, PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType,
-    ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt,
-    UserMediaPermissionRequest, WebContext, WebContextExt, WebView, WebViewExt,
-    WebsiteDataManager, WebsiteDataManagerExt, WebsiteDataManagerExtManual, WebsiteDataTypes,
+    MemoryPressureSettings, NavigationPolicyDecision, NavigationPolicyDecisionExt,
+    NavigationType, NotificationExt, NotificationPermissionRequest, PermissionRequestExt,
+    PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt,
+    SettingsExt, URIRequestExt, UserMediaPermissionRequest, WebContext, WebContextExt, WebView,
+    WebViewExt, WebsiteDataManager, WebsiteDataManagerExt, WebsiteDataManagerExtManual,
+    WebsiteDataTypes,
 };
 
 /// Opens an external HTTP(S)/URI link in the user's default Linux desktop browser.
@@ -90,7 +91,17 @@ pub fn create_profile_webview(
         cookie_manager.set_accept_policy(CookieAcceptPolicy::Always);
     }
 
-    let web_context = WebContext::with_website_data_manager(&data_manager);
+    let mut mem_settings = MemoryPressureSettings::new();
+    mem_settings.set_memory_limit(512);
+    mem_settings.set_conservative_threshold(0.5);
+    mem_settings.set_strict_threshold(0.75);
+    mem_settings.set_kill_threshold(0.0);
+    mem_settings.set_poll_interval(30.0);
+
+    let web_context = WebContext::builder()
+        .website_data_manager(&data_manager)
+        .memory_pressure_settings(&mem_settings)
+        .build();
     web_context.set_cache_model(CacheModel::DocumentViewer);
     let on_download_status: StatusCallback = Rc::from(on_download_status);
 
@@ -169,6 +180,9 @@ pub fn create_profile_webview(
         settings.set_enable_smooth_scrolling(true);
         settings.set_enable_page_cache(false);
         settings.set_enable_back_forward_navigation_gestures(false);
+        settings.set_enable_webgl(false);
+        settings.set_enable_hyperlink_auditing(false);
+        settings.set_enable_dns_prefetching(true);
         if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
             settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Always);
         }

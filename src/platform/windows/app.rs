@@ -30,7 +30,10 @@ use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
 };
-use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
+use wry::{
+    MemoryUsageLevel, NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder,
+    WebViewExtWindows,
+};
 
 const WINDOW_CLASS_NAME: &str = "id.rustchat.App";
 const SINGLE_INSTANCE_MUTEX: &str = "Local\\id.rustchat.App";
@@ -118,6 +121,7 @@ struct AppState {
     profile_views: HashMap<String, ProfileWebView>,
     unread_counts: HashMap<String, u32>,
     privacy_blur: bool,
+    window_hidden: bool,
     modal_open: bool,
     settings_open: bool,
     last_download_dir: Option<PathBuf>,
@@ -194,6 +198,8 @@ pub fn run(opts: CliOptions) -> ExitCode {
         }
     }
 
+    let started_hidden = opts.start_minimized && tray.is_some();
+
     let ui_shell_dir = dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("rustchat")
@@ -222,6 +228,7 @@ pub fn run(opts: CliOptions) -> ExitCode {
         profile_views: HashMap::new(),
         unread_counts: HashMap::new(),
         privacy_blur: false,
+        window_hidden: started_hidden,
         modal_open: false,
         settings_open: false,
         last_download_dir: None,
@@ -257,7 +264,7 @@ pub fn run(opts: CliOptions) -> ExitCode {
             } => {
                 save_window_size(&state);
                 if state.tray.is_some() {
-                    set_background_throttled(&state, true);
+                    set_background_throttled(&mut state, true);
                     state.window.set_visible(false);
                     if let Some(ref mut tray) = state.tray {
                         tray.set_window_visible(false);
@@ -311,7 +318,7 @@ pub fn run(opts: CliOptions) -> ExitCode {
                 AppEvent::TrayToggle => {
                     let visible = state.window.is_visible();
                     if visible {
-                        set_background_throttled(&state, true);
+                        set_background_throttled(&mut state, true);
                         state.window.set_visible(false);
                         if let Some(ref mut tray) = state.tray {
                             tray.set_window_visible(false);
@@ -404,11 +411,31 @@ fn show_and_focus_window(state: &mut AppState) {
     }
 }
 
-fn set_background_throttled(state: &AppState, paused: bool) {
+fn set_background_throttled(state: &mut AppState, paused: bool) {
+    state.window_hidden = paused;
     let script = background_throttle_script(paused);
     for pv in state.profile_views.values() {
         let _ = pv.webview.evaluate_script(&script);
     }
+    sync_profile_memory_levels(state);
+}
+
+fn sync_profile_memory_levels(state: &AppState) {
+    let active_id = state.config.borrow().active_profile_id.clone();
+    for (id, pv) in &state.profile_views {
+        let level = if !state.window_hidden && id == &active_id {
+            MemoryUsageLevel::Normal
+        } else {
+            MemoryUsageLevel::Low
+        };
+        let _ = pv.webview.set_memory_usage_level(level);
+    }
+    let topbar_level = if state.window_hidden {
+        MemoryUsageLevel::Low
+    } else {
+        MemoryUsageLevel::Normal
+    };
+    let _ = state.topbar_webview.set_memory_usage_level(topbar_level);
 }
 
 fn to_tao_theme(theme: ThemeMode) -> Theme {
@@ -486,6 +513,7 @@ fn select_profile(state: &mut AppState, profile_id: &str) {
     }
 
     sync_window_title_and_tray(state);
+    sync_profile_memory_levels(state);
 }
 
 fn create_windows_profile_webview(state: &AppState, profile_id: &str) -> ProfileWebView {
