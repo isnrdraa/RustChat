@@ -81,6 +81,7 @@ enum TopbarMessage {
     OpenLastDownload,
     OpenMenu,
     ModalExpand { open: bool },
+    TopbarReady,
     Shortcut { action: String, index: Option<usize> },
 }
 
@@ -389,8 +390,10 @@ fn relayout_webviews(state: &AppState) {
         .topbar_webview
         .set_bounds(compute_topbar_rect(&state.window, state.modal_open));
     let content_rect = compute_content_rect(&state.window);
-    for pv in state.profile_views.values() {
+    let active_id = state.config.borrow().active_profile_id.clone();
+    for (id, pv) in &state.profile_views {
         let _ = pv.webview.set_bounds(content_rect);
+        let _ = pv.webview.set_visible(!state.modal_open && id == &active_id);
     }
 }
 
@@ -401,7 +404,7 @@ fn select_profile(state: &mut AppState, profile_id: &str) {
     }
 
     for (id, pv) in &state.profile_views {
-        let _ = pv.webview.set_visible(id == profile_id);
+        let _ = pv.webview.set_visible(!state.modal_open && id == profile_id);
     }
 
     {
@@ -672,7 +675,14 @@ fn handle_topbar_ipc(state: &mut AppState, raw: &str) {
         TopbarMessage::ModalExpand { open } => {
             state.modal_open = open;
             relayout_webviews(state);
+            if !open {
+                let active_id = state.config.borrow().active_profile_id.clone();
+                if let Some(pv) = state.profile_views.get(&active_id) {
+                    let _ = pv.webview.focus();
+                }
+            }
         }
+        TopbarMessage::TopbarReady => push_topbar_state(state, None, false),
         TopbarMessage::Shortcut { action, index } => handle_shortcut(state, &action, index),
     }
 }
@@ -1048,6 +1058,7 @@ fn toggle_theme(state: &mut AppState) {
 fn open_modal(state: &mut AppState, modal_json: serde_json::Value) {
     state.modal_open = true;
     relayout_webviews(state);
+    let _ = state.topbar_webview.focus();
     let js = format!("window.rustchatOpenModal({modal_json});");
     let _ = state.topbar_webview.evaluate_script(&js);
 }

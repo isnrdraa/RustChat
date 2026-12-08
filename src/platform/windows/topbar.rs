@@ -14,6 +14,7 @@ pub fn topbar_html() -> &'static str {
     --btn-hover: #e2e7eb;
     --tab-active-bg: #d9fdd3;
     --tab-active-border: #00a884;
+    --backdrop-bg: #e9edef;
     --modal-bg: #ffffff;
     --input-bg: #ffffff;
     --input-border: #d1d7db;
@@ -27,8 +28,9 @@ pub fn topbar_html() -> &'static str {
     --btn-hover: #2a3942;
     --tab-active-bg: #2a3942;
     --tab-active-border: #00a884;
-    --modal-bg: #111b21;
-    --input-bg: #202c33;
+    --backdrop-bg: #0b141a;
+    --modal-bg: #202c33;
+    --input-bg: #111b21;
     --input-border: #374751;
     --danger: #ef4444;
     --banner-bg: #2a3942;
@@ -147,7 +149,7 @@ pub fn topbar_html() -> &'static str {
     left: 0;
     right: 0;
     bottom: 0;
-    background: rgba(0, 0, 0, 0.45);
+    background: var(--backdrop-bg);
     align-items: center;
     justify-content: center;
     padding: 16px;
@@ -299,6 +301,11 @@ pub fn topbar_html() -> &'static str {
 
   document.getElementById('modal-cancel').onclick = closeModal;
   document.getElementById('modal-confirm').onclick = submitModal;
+  document.getElementById('modal-backdrop').onclick = function(e) {
+    if (e.target === this && currentModal && currentModal.showCancel) {
+      closeModal();
+    }
+  };
   document.getElementById('modal-input').onkeydown = function(e) {
     if (e.key === 'Enter') { e.preventDefault(); submitModal(); }
     if (e.key === 'Escape') { e.preventDefault(); closeModal(); }
@@ -413,6 +420,8 @@ pub fn topbar_html() -> &'static str {
       setTimeout(function() { input.focus(); input.select(); }, 30);
     }
   };
+
+  post({ type: 'topbar_ready' });
 })();
 </script>
 </body>

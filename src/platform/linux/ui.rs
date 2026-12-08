@@ -704,6 +704,13 @@ dialog entry {
     color: #e9edef;
     border: 1px solid #374751;
 }
+dialog entry:focus {
+    border-color: #00a884;
+}
+dialog entry selection {
+    background-color: #00a884;
+    color: #ffffff;
+}
 dialog button,
 messagedialog button {
     background-color: #202c33;
@@ -714,6 +721,182 @@ messagedialog button {
 dialog button:hover,
 messagedialog button:hover {
     background-color: #2a3942;
+}
+dialog button:disabled,
+headerbar button:disabled {
+    color: #667781;
+}
+dialog button.suggested-action,
+headerbar button.suggested-action {
+    background-color: #00a884;
+    background-image: none;
+    border-color: #00a884;
+    color: #ffffff;
+}
+dialog button.suggested-action:hover,
+headerbar button.suggested-action:hover {
+    background-color: #06cf9c;
+    border-color: #06cf9c;
+    color: #ffffff;
+}
+dialog button.destructive-action,
+headerbar button.destructive-action {
+    background-color: #d92d20;
+    background-image: none;
+    border-color: #d92d20;
+    color: #ffffff;
+}
+filechooser,
+filechooser box,
+dialog paned,
+dialog scrolledwindow,
+dialog viewport,
+dialog treeview.view,
+dialog treeview.view:backdrop,
+dialog list,
+dialog list:backdrop {
+    background-color: #111b21;
+    background-image: none;
+    color: #e9edef;
+}
+placessidebar,
+placessidebar:backdrop,
+placessidebar > viewport.frame,
+placessidebar list,
+placessidebar list:backdrop {
+    background-color: #182229;
+    background-image: none;
+    color: #e9edef;
+}
+placessidebar row,
+placessidebar row:backdrop {
+    background-color: transparent;
+    background-image: none;
+    color: #e9edef;
+}
+placessidebar row label,
+placessidebar row image {
+    color: #e9edef;
+}
+placessidebar row:hover {
+    background-color: #202c33;
+}
+placessidebar row:selected,
+placessidebar row:selected:hover,
+placessidebar row:selected:backdrop {
+    background-color: #00a884;
+    color: #ffffff;
+}
+placessidebar row:selected label,
+placessidebar row:selected image {
+    color: #ffffff;
+}
+placessidebar row button.sidebar-button,
+placessidebar row button.sidebar-button:backdrop {
+    background-color: transparent;
+    background-image: none;
+    border-color: transparent;
+    color: #e9edef;
+    box-shadow: none;
+}
+placessidebar row button.sidebar-button:hover {
+    background-color: #2a3942;
+    color: #ffffff;
+}
+placessidebar row:selected button.sidebar-button {
+    color: #ffffff;
+}
+placessidebar separator,
+dialog paned > separator {
+    background-color: #2a3942;
+    color: #2a3942;
+}
+dialog treeview.view:hover {
+    background-color: #182229;
+    color: #e9edef;
+}
+dialog treeview.view:selected,
+dialog treeview.view:selected:focus {
+    background-color: #00a884;
+    color: #ffffff;
+}
+dialog treeview.view header button,
+dialog treeview.view header button:backdrop {
+    background-color: #202c33;
+    background-image: none;
+    color: #e9edef;
+    border: 0;
+    border-right: 1px solid #2a3942;
+    border-bottom: 1px solid #2a3942;
+    border-radius: 0;
+    box-shadow: none;
+}
+dialog treeview.view header button:hover {
+    background-color: #2a3942;
+}
+dialog list row {
+    background-color: transparent;
+    color: #e9edef;
+}
+dialog list row:hover {
+    background-color: #182229;
+}
+dialog list row:selected,
+dialog list row:selected:hover {
+    background-color: #00a884;
+    color: #ffffff;
+}
+dialog list row:selected label {
+    color: #ffffff;
+}
+filechooser searchbar,
+filechooser actionbar,
+filechooser actionbar > revealer > box {
+    background-color: #182229;
+    background-image: none;
+    color: #e9edef;
+    border-top: 1px solid #2a3942;
+}
+filechooser pathbar button,
+dialog .path-bar button {
+    background-color: #202c33;
+    background-image: none;
+    color: #e9edef;
+    border: 1px solid #2a3942;
+}
+filechooser pathbar button:checked,
+dialog .path-bar button:checked {
+    background-color: #2a3942;
+    border-color: #00a884;
+    color: #ffffff;
+}
+menu,
+.context-menu {
+    background-color: #233138;
+    background-image: none;
+    color: #e9edef;
+    border: 1px solid #2a3942;
+}
+menu menuitem {
+    color: #e9edef;
+}
+menu menuitem:hover {
+    background-color: #182229;
+    color: #ffffff;
+}
+menu separator {
+    background-color: #2a3942;
+}
+dialog scrollbar,
+dialog scrollbar trough {
+    background-color: #111b21;
+}
+dialog scrollbar slider {
+    background-color: #374751;
+    border-radius: 6px;
+}
+dialog scrollbar slider:hover {
+    background-color: #4f626e;
 }
 "#
         }
@@ -813,6 +996,13 @@ dialog entry {
     color: #111b21;
     border: 1px solid #d1d7db;
 }
+dialog entry:focus {
+    border-color: #00a884;
+}
+dialog entry selection {
+    background-color: #00a884;
+    color: #ffffff;
+}
 dialog button,
 messagedialog button {
     background-color: #f0f2f5;
@@ -823,6 +1013,182 @@ messagedialog button {
 dialog button:hover,
 messagedialog button:hover {
     background-color: #e2e7eb;
+}
+dialog button:disabled,
+headerbar button:disabled {
+    color: #8696a0;
+}
+dialog button.suggested-action,
+headerbar button.suggested-action {
+    background-color: #00a884;
+    background-image: none;
+    border-color: #00a884;
+    color: #ffffff;
+}
+dialog button.suggested-action:hover,
+headerbar button.suggested-action:hover {
+    background-color: #008f6f;
+    border-color: #008f6f;
+    color: #ffffff;
+}
+dialog button.destructive-action,
+headerbar button.destructive-action {
+    background-color: #d92d20;
+    background-image: none;
+    border-color: #d92d20;
+    color: #ffffff;
+}
+filechooser,
+filechooser box,
+dialog paned,
+dialog scrolledwindow,
+dialog viewport,
+dialog treeview.view,
+dialog treeview.view:backdrop,
+dialog list,
+dialog list:backdrop {
+    background-color: #ffffff;
+    background-image: none;
+    color: #111b21;
+}
+placessidebar,
+placessidebar:backdrop,
+placessidebar > viewport.frame,
+placessidebar list,
+placessidebar list:backdrop {
+    background-color: #f7f8fa;
+    background-image: none;
+    color: #111b21;
+}
+placessidebar row,
+placessidebar row:backdrop {
+    background-color: transparent;
+    background-image: none;
+    color: #111b21;
+}
+placessidebar row label,
+placessidebar row image {
+    color: #111b21;
+}
+placessidebar row:hover {
+    background-color: #e9edef;
+}
+placessidebar row:selected,
+placessidebar row:selected:hover,
+placessidebar row:selected:backdrop {
+    background-color: #00a884;
+    color: #ffffff;
+}
+placessidebar row:selected label,
+placessidebar row:selected image {
+    color: #ffffff;
+}
+placessidebar row button.sidebar-button,
+placessidebar row button.sidebar-button:backdrop {
+    background-color: transparent;
+    background-image: none;
+    border-color: transparent;
+    color: #54656f;
+    box-shadow: none;
+}
+placessidebar row button.sidebar-button:hover {
+    background-color: #e2e7eb;
+    color: #111b21;
+}
+placessidebar row:selected button.sidebar-button {
+    color: #ffffff;
+}
+placessidebar separator,
+dialog paned > separator {
+    background-color: #d1d7db;
+    color: #d1d7db;
+}
+dialog treeview.view:hover {
+    background-color: #f0f2f5;
+    color: #111b21;
+}
+dialog treeview.view:selected,
+dialog treeview.view:selected:focus {
+    background-color: #00a884;
+    color: #ffffff;
+}
+dialog treeview.view header button,
+dialog treeview.view header button:backdrop {
+    background-color: #f0f2f5;
+    background-image: none;
+    color: #111b21;
+    border: 0;
+    border-right: 1px solid #d1d7db;
+    border-bottom: 1px solid #d1d7db;
+    border-radius: 0;
+    box-shadow: none;
+}
+dialog treeview.view header button:hover {
+    background-color: #e2e7eb;
+}
+dialog list row {
+    background-color: transparent;
+    color: #111b21;
+}
+dialog list row:hover {
+    background-color: #f0f2f5;
+}
+dialog list row:selected,
+dialog list row:selected:hover {
+    background-color: #00a884;
+    color: #ffffff;
+}
+dialog list row:selected label {
+    color: #ffffff;
+}
+filechooser searchbar,
+filechooser actionbar,
+filechooser actionbar > revealer > box {
+    background-color: #f0f2f5;
+    background-image: none;
+    color: #111b21;
+    border-top: 1px solid #d1d7db;
+}
+filechooser pathbar button,
+dialog .path-bar button {
+    background-color: #f0f2f5;
+    background-image: none;
+    color: #111b21;
+    border: 1px solid #d1d7db;
+}
+filechooser pathbar button:checked,
+dialog .path-bar button:checked {
+    background-color: #d9fdd3;
+    border-color: #00a884;
+    color: #111b21;
+}
+menu,
+.context-menu {
+    background-color: #ffffff;
+    background-image: none;
+    color: #111b21;
+    border: 1px solid #d1d7db;
+}
+menu menuitem {
+    color: #111b21;
+}
+menu menuitem:hover {
+    background-color: #f0f2f5;
+    color: #111b21;
+}
+menu separator {
+    background-color: #d1d7db;
+}
+dialog scrollbar,
+dialog scrollbar trough {
+    background-color: #f0f2f5;
+}
+dialog scrollbar slider {
+    background-color: #c1c9ce;
+    border-radius: 6px;
+}
+dialog scrollbar slider:hover {
+    background-color: #8696a0;
 }
 "#
         }
@@ -1567,10 +1933,16 @@ mod tests {
         assert!(dark.contains("headerbar"));
         assert!(dark.contains("background-image: none;"));
         assert!(dark.contains("#202c33"));
+        assert!(dark.contains("placessidebar"));
+        assert!(dark.contains("treeview.view"));
+        assert!(dark.contains("filechooser"));
 
         assert!(light.contains("headerbar"));
         assert!(light.contains("background-image: none;"));
         assert!(light.contains("#f0f2f5"));
+        assert!(light.contains("placessidebar"));
+        assert!(light.contains("treeview.view"));
+        assert!(light.contains("filechooser"));
 
         assert_ne!(dark, light);
     }
