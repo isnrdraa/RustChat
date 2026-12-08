@@ -272,16 +272,20 @@ pub fn run(opts: CliOptions) -> ExitCode {
                     handle_whatsapp_ipc(&mut state, &profile_id, &body);
                 }
                 AppEvent::TitleChanged { profile_id, title } => {
-                    match parse_unread_count(&title) {
-                        Some(n) if n > 0 => {
-                            state.unread_counts.insert(profile_id, n);
+                    let next = parse_unread_count(&title).filter(|&n| n > 0);
+                    let prev = state.unread_counts.get(&profile_id).copied();
+                    if prev != next {
+                        match next {
+                            Some(n) => {
+                                state.unread_counts.insert(profile_id, n);
+                            }
+                            None => {
+                                state.unread_counts.remove(&profile_id);
+                            }
                         }
-                        _ => {
-                            state.unread_counts.remove(&profile_id);
-                        }
+                        sync_window_title_and_tray(&mut state);
+                        push_topbar_state(&state, None, false);
                     }
-                    sync_window_title_and_tray(&mut state);
-                    push_topbar_state(&state, None, false);
                 }
                 AppEvent::DownloadFinished { path, dir, success } => {
                     let lang = state.config.borrow().resolved_language();

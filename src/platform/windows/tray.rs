@@ -14,6 +14,8 @@ pub struct WindowsTray {
     tray_icon: TrayIcon,
     toggle_item: MenuItem,
     quit_item: MenuItem,
+    icon_normal: Icon,
+    icon_unread: Icon,
     lang: Language,
     window_visible: bool,
     total_unread: u32,
@@ -29,14 +31,15 @@ impl WindowsTray {
         let menu = Menu::with_items(&[&toggle_item, &sep, &quit_item])
             .map_err(|e| format!("Failed to create tray menu: {e}"))?;
 
-        let rgba = render_app_icon_rgba(32, false);
-        let icon =
-            Icon::from_rgba(rgba, 32, 32).map_err(|e| format!("Invalid tray icon RGBA: {e}"))?;
+        let icon_normal = Icon::from_rgba(render_app_icon_rgba(32, false), 32, 32)
+            .map_err(|e| format!("Invalid tray icon RGBA: {e}"))?;
+        let icon_unread = Icon::from_rgba(render_app_icon_rgba(32, true), 32, 32)
+            .map_err(|e| format!("Invalid tray icon RGBA: {e}"))?;
 
         let tray_icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip(lang.tray_tooltip(0))
-            .with_icon(icon)
+            .with_icon(icon_normal.clone())
             .with_menu_on_left_click(false)
             .build()
             .map_err(|e| format!("Failed to build Windows tray icon: {e}"))?;
@@ -56,6 +59,8 @@ impl WindowsTray {
             tray_icon,
             toggle_item,
             quit_item,
+            icon_normal,
+            icon_unread,
             lang,
             window_visible: true,
             total_unread: 0,
@@ -73,15 +78,20 @@ impl WindowsTray {
     }
 
     pub fn set_total_unread(&mut self, unread: u32) {
+        if self.total_unread == unread {
+            return;
+        }
         let had_unread = self.total_unread > 0;
         let has_unread = unread > 0;
         self.total_unread = unread;
         let _ = self.tray_icon.set_tooltip(Some(self.lang.tray_tooltip(unread)));
         if had_unread != has_unread {
-            let rgba = render_app_icon_rgba(32, has_unread);
-            if let Ok(icon) = Icon::from_rgba(rgba, 32, 32) {
-                let _ = self.tray_icon.set_icon(Some(icon));
-            }
+            let icon = if has_unread {
+                self.icon_unread.clone()
+            } else {
+                self.icon_normal.clone()
+            };
+            let _ = self.tray_icon.set_icon(Some(icon));
         }
     }
 

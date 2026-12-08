@@ -14,11 +14,12 @@ use std::process::Command;
 use std::rc::Rc;
 use std::time::UNIX_EPOCH;
 use webkit2gtk::{
-    CookieAcceptPolicy, CookieManagerExt, CookiePersistentStorage, DeviceInfoPermissionRequest,
-    DownloadExt, LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType,
-    NotificationExt, NotificationPermissionRequest, PermissionRequestExt, PolicyDecisionExt,
-    PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt,
-    URIRequestExt, UserMediaPermissionRequest, WebContext, WebContextExt, WebView, WebViewExt,
+    CacheModel, CookieAcceptPolicy, CookieManagerExt, CookiePersistentStorage,
+    DeviceInfoPermissionRequest, DownloadExt, HardwareAccelerationPolicy, LoadEvent,
+    NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, NotificationExt,
+    NotificationPermissionRequest, PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType,
+    ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt,
+    UserMediaPermissionRequest, WebContext, WebContextExt, WebView, WebViewExt,
     WebsiteDataManager, WebsiteDataManagerExt, WebsiteDataManagerExtManual, WebsiteDataTypes,
 };
 
@@ -90,6 +91,7 @@ pub fn create_profile_webview(
     }
 
     let web_context = WebContext::with_website_data_manager(&data_manager);
+    web_context.set_cache_model(CacheModel::DocumentViewer);
     let on_download_status: StatusCallback = Rc::from(on_download_status);
 
     {
@@ -164,6 +166,12 @@ pub fn create_profile_webview(
         settings.set_enable_media_stream(true);
         settings.set_enable_webrtc(true);
         settings.set_javascript_can_access_clipboard(true);
+        settings.set_enable_smooth_scrolling(true);
+        settings.set_enable_page_cache(false);
+        settings.set_enable_back_forward_navigation_gestures(false);
+        if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+            settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Always);
+        }
         settings.set_enable_developer_extras(enable_devtools);
     }
 

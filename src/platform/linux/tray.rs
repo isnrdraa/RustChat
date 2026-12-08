@@ -18,6 +18,8 @@ struct RustChatTray {
     lang: Language,
     window_visible: bool,
     total_unread: u32,
+    icon_normal: ksni::Icon,
+    icon_unread: ksni::Icon,
     tx: async_channel::Sender<TrayCommand>,
 }
 
@@ -42,7 +44,12 @@ impl ksni::Tray for RustChatTray {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        vec![render_tray_icon(self.total_unread > 0)]
+        let icon = if self.total_unread > 0 {
+            &self.icon_unread
+        } else {
+            &self.icon_normal
+        };
+        vec![icon.clone()]
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
@@ -95,6 +102,8 @@ impl TrayHandle {
             lang,
             window_visible: true,
             total_unread: 0,
+            icon_normal: render_tray_icon(false),
+            icon_unread: render_tray_icon(true),
             tx,
         };
         let handle = tray

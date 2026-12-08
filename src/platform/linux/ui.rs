@@ -1354,18 +1354,27 @@ fn select_profile(state: &Rc<RefCell<UiState>>, profile_id: &str) {
         let pid_title = profile_id.to_string();
         let state_title = Rc::clone(state);
         let on_title_change = Box::new(move |unread: Option<u32>| {
-            {
+            let next = unread.filter(|&n| n > 0);
+            let changed = {
                 let mut st = state_title.borrow_mut();
-                match unread {
-                    Some(n) if n > 0 => {
-                        st.unread_counts.insert(pid_title.clone(), n);
+                let prev = st.unread_counts.get(&pid_title).copied();
+                if prev == next {
+                    false
+                } else {
+                    match next {
+                        Some(n) => {
+                            st.unread_counts.insert(pid_title.clone(), n);
+                        }
+                        None => {
+                            st.unread_counts.remove(&pid_title);
+                        }
                     }
-                    _ => {
-                        st.unread_counts.remove(&pid_title);
-                    }
+                    true
                 }
+            };
+            if changed {
+                refresh_profile_labels_and_title(&state_title);
             }
-            refresh_profile_labels_and_title(&state_title);
         });
 
         let state_dl = Rc::clone(state);
