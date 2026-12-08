@@ -104,8 +104,8 @@ jobs:
           body: |
             ### Build & Testing Status
             - **Linux `amd64` (`.deb`)**: tested on Debian/Ubuntu.
+            - **Windows `x64` (`_x64-setup.exe`)**: tested on Windows 10/11.
             - **Linux `arm64` (`.deb`)**: **untested** on real hardware (compiled and unit-tested in CI only).
-            - **Windows `x64` (`_x64-setup.exe`)**: **untested** on real hardware (compiled and unit-tested in CI only).
 
-            Please report any issues on Windows or Linux `arm64` via GitHub Issues.
+            Please report any issues (especially on Linux `arm64`) via GitHub Issues.
           files: dist/*
