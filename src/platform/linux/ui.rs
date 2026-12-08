@@ -30,6 +30,7 @@ struct TranslatableWidgets {
     move_left_item: gtk::ModelButton,
     move_right_item: gtk::ModelButton,
     clear_cache_item: gtk::ModelButton,
+    unload_inactive_item: gtk::ModelButton,
     change_downloads_item: gtk::ModelButton,
     autostart_item: gtk::ModelButton,
     check_updates_item: gtk::ModelButton,
@@ -130,6 +131,7 @@ pub fn build_ui(
     let move_left_item = gtk::ModelButton::new();
     let move_right_item = gtk::ModelButton::new();
     let clear_cache_item = gtk::ModelButton::new();
+    let unload_inactive_item = gtk::ModelButton::new();
     let sep1 = gtk::Separator::new(gtk::Orientation::Horizontal);
     let change_downloads_item = gtk::ModelButton::new();
     let autostart_item = gtk::ModelButton::new();
@@ -147,6 +149,7 @@ pub fn build_ui(
     popover_box.pack_start(&move_left_item, false, false, 0);
     popover_box.pack_start(&move_right_item, false, false, 0);
     popover_box.pack_start(&clear_cache_item, false, false, 0);
+    popover_box.pack_start(&unload_inactive_item, false, false, 0);
     popover_box.pack_start(&sep1, false, false, 4);
     popover_box.pack_start(&change_downloads_item, false, false, 0);
     popover_box.pack_start(&autostart_item, false, false, 0);
@@ -210,6 +213,7 @@ pub fn build_ui(
         move_left_item: move_left_item.clone(),
         move_right_item: move_right_item.clone(),
         clear_cache_item: clear_cache_item.clone(),
+        unload_inactive_item: unload_inactive_item.clone(),
         change_downloads_item: change_downloads_item.clone(),
         autostart_item: autostart_item.clone(),
         check_updates_item: check_updates_item.clone(),
@@ -366,6 +370,15 @@ pub fn build_ui(
         clear_cache_item.connect_clicked(move |_| {
             popover.popdown();
             clear_active_profile_cache(&state);
+        });
+    }
+
+    {
+        let state = Rc::clone(&state);
+        let popover = popover.clone();
+        unload_inactive_item.connect_clicked(move |_| {
+            popover.popdown();
+            unload_inactive_profiles(&state);
         });
     }
 
@@ -597,6 +610,9 @@ fn apply_language(state: &Rc<RefCell<UiState>>) {
         .move_right_item
         .set_label(lang.menu_move_profile_right());
     widgets.clear_cache_item.set_label(lang.menu_clear_cache());
+    widgets
+        .unload_inactive_item
+        .set_label(lang.menu_unload_inactive_profiles());
     widgets
         .change_downloads_item
         .set_label(lang.menu_change_downloads());
@@ -1944,6 +1960,43 @@ fn clear_active_profile_cache(state: &Rc<RefCell<UiState>>) {
     } else {
         AppConfig::clear_profile_cache_files(&active_id);
         show_info_banner(state, &msg, None);
+    }
+}
+
+fn unload_inactive_profiles(state: &Rc<RefCell<UiState>>) {
+    let (stack, removed_wvs, lang) = {
+        let mut st = state.borrow_mut();
+        let (active_id, lang) = {
+            let cfg = st.config.borrow();
+            (cfg.active_profile_id.clone(), cfg.resolved_language())
+        };
+        let inactive_ids: Vec<String> = st
+            .loaded_webviews
+            .keys()
+            .filter(|id| *id != &active_id)
+            .cloned()
+            .collect();
+        let mut removed = Vec::with_capacity(inactive_ids.len());
+        for id in &inactive_ids {
+            if let Some(wv) = st.loaded_webviews.remove(id) {
+                removed.push(wv);
+            }
+            st.unread_counts.remove(id);
+        }
+        (st.stack.clone(), removed, lang)
+    };
+
+    let unloaded_count = removed_wvs.len();
+    for wv in removed_wvs {
+        stack.remove(&wv);
+    }
+
+    refresh_profile_labels_and_title(state);
+    if unloaded_count > 0 {
+        let msg = lang.banner_unloaded_inactive_profiles(unloaded_count);
+        show_info_banner(state, &msg, None);
+    } else {
+        show_info_banner(state, lang.banner_no_inactive_profiles(), None);
     }
 }
 

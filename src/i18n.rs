@@ -135,6 +135,13 @@ impl Language {
         }
     }
 
+    pub fn menu_unload_inactive_profiles(self) -> &'static str {
+        match self {
+            Self::En => "Unload Inactive Profiles",
+            Self::Id => "Hibernasi Profil Tidak Aktif",
+        }
+    }
+
     pub fn menu_change_downloads(self) -> &'static str {
         match self {
             Self::En => "Change Downloads Folder...",
@@ -227,6 +234,20 @@ impl Language {
         match self {
             Self::En => format!("Cache cleared for '{profile_name}'."),
             Self::Id => format!("Cache profil '{profile_name}' dibersihkan."),
+        }
+    }
+
+    pub fn banner_unloaded_inactive_profiles(self, count: usize) -> String {
+        match self {
+            Self::En => format!("Unloaded {count} inactive profile(s) to free memory."),
+            Self::Id => format!("{count} profil tidak aktif dihibernasi untuk menghemat RAM."),
+        }
+    }
+
+    pub fn banner_no_inactive_profiles(self) -> &'static str {
+        match self {
+            Self::En => "No inactive profiles are loaded in memory.",
+            Self::Id => "Tidak ada profil tidak aktif yang dimuat di memori.",
         }
     }
 
@@ -763,6 +784,18 @@ mod tests {
         assert_ne!(
             en.banner_auto_check_updates_disabled(),
             id.banner_auto_check_updates_disabled()
+        );
+        assert_ne!(
+            en.menu_unload_inactive_profiles(),
+            id.menu_unload_inactive_profiles()
+        );
+        assert_ne!(
+            en.banner_unloaded_inactive_profiles(2),
+            id.banner_unloaded_inactive_profiles(2)
+        );
+        assert_ne!(
+            en.banner_no_inactive_profiles(),
+            id.banner_no_inactive_profiles()
         );
     }
 }

@@ -39,6 +39,7 @@ const MENU_REMOVE: &str = "menu.remove";
 const MENU_MOVE_LEFT: &str = "menu.move_left";
 const MENU_MOVE_RIGHT: &str = "menu.move_right";
 const MENU_CLEAR_CACHE: &str = "menu.clear_cache";
+const MENU_UNLOAD_INACTIVE: &str = "menu.unload_inactive";
 const MENU_CHANGE_DOWNLOADS: &str = "menu.change_downloads";
 const MENU_AUTOSTART: &str = "menu.autostart";
 const MENU_CHECK_UPDATES: &str = "menu.check_updates";
@@ -891,6 +892,7 @@ fn handle_menu_action(state: &mut AppState, id: &str) {
         MENU_MOVE_LEFT => move_active_profile(state, -1),
         MENU_MOVE_RIGHT => move_active_profile(state, 1),
         MENU_CLEAR_CACHE => clear_active_profile_cache(state),
+        MENU_UNLOAD_INACTIVE => unload_inactive_profiles(state),
         MENU_CHANGE_DOWNLOADS => choose_downloads_folder(state),
         MENU_AUTOSTART => toggle_autostart(state),
         MENU_CHECK_UPDATES => trigger_update_check(state, false),
@@ -948,6 +950,28 @@ fn clear_active_profile_cache(state: &mut AppState) {
     reload_active(state);
     let msg = lang.banner_cache_cleared(&profile_name);
     push_topbar_state(state, Some(&msg), false);
+}
+
+fn unload_inactive_profiles(state: &mut AppState) {
+    let (active_id, lang) = {
+        let cfg = state.config.borrow();
+        (cfg.active_profile_id.clone(), cfg.resolved_language())
+    };
+    let unloaded_count = state
+        .profile_views
+        .keys()
+        .filter(|id| *id != &active_id)
+        .count();
+    state.profile_views.retain(|id, _| id == &active_id);
+    state.unread_counts.retain(|id, _| id == &active_id);
+    sync_window_title_and_tray(state);
+
+    if unloaded_count > 0 {
+        let msg = lang.banner_unloaded_inactive_profiles(unloaded_count);
+        push_topbar_state(state, Some(&msg), false);
+    } else {
+        push_topbar_state(state, Some(lang.banner_no_inactive_profiles()), false);
+    }
 }
 
 fn choose_downloads_folder(state: &mut AppState) {
@@ -1019,6 +1043,12 @@ fn show_popup_menu(state: &AppState) {
         true,
         None,
     );
+    let unload_inactive = MenuItem::with_id(
+        MenuId::new(MENU_UNLOAD_INACTIVE),
+        lang.menu_unload_inactive_profiles(),
+        true,
+        None,
+    );
     let sep1 = PredefinedMenuItem::separator();
     let change_downloads = MenuItem::with_id(
         MenuId::new(MENU_CHANGE_DOWNLOADS),
@@ -1058,6 +1088,7 @@ fn show_popup_menu(state: &AppState) {
         &move_left,
         &move_right,
         &clear_cache,
+        &unload_inactive,
         &sep1,
         &change_downloads,
         &autostart,

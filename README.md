@@ -7,7 +7,8 @@ RustChat is a lightweight WhatsApp Web desktop client written in Rust. It uses G
 - **Isolated multi-profile accounts**: each profile keeps its own WebView storage (`WebsiteDataManager` / `cookies.sqlite` on Linux, separate WebView2 `user_data_folder` on Windows) so multiple WhatsApp accounts stay signed in simultaneously.
 - **Per-profile download folders**: files downloaded in a profile are saved to `~/Downloads/RustChat/<ProfileName>/` (Linux) or `%USERPROFILE%\Downloads\RustChat\<ProfileName>\` (Windows) with automatic filename deduplication.
 - **Dark and light mode**: icon-only toggle button in the topbar that updates both the native window chrome and the WhatsApp Web view.
-- **Privacy blur mode**: icon-only toggle button or `Ctrl+Shift+B` blurs sensitive chat content with hover-to-reveal on individual items.
+- **Privacy blur mode**: icon-only toggle button or `Ctrl+Shift+B` blurs sensitive chat content with GPU-composited layers and hover-to-reveal on individual items.
+- **Background efficiency**: pauses WebView CSS animations and muted/looping inline videos while minimized to tray, and lets you unload inactive profiles (`Unload Inactive Profiles`) to reclaim RAM.
 - **Bilingual UI (English / Bahasa Indonesia)**: live switcher in the menu, `--lang <en|id>` flag, or automatic detection from system locale.
 - **System tray and clickable notifications**: close-to-tray keeps WhatsApp running in the background; clicking a desktop notification restores the window and focuses the matching profile.
 - **Optional autostart on login**: toggleable in the menu (`Start on Login`) to launch minimized in the system tray via `--start-minimized`.
