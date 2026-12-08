@@ -343,14 +343,17 @@ fn attach_file_drop_handler(
     let drop_coords = Rc::new(Cell::new((0i32, 0i32)));
     let drag_active = Rc::new(Cell::new(false));
     let drop_pending = Rc::new(Cell::new(false));
+    let drag_gen = Rc::new(Cell::new(0u64));
 
     {
         let drag_active = Rc::clone(&drag_active);
         let drop_pending = Rc::clone(&drop_pending);
+        let drag_gen = Rc::clone(&drag_gen);
         webview.connect_drag_motion(move |wv, context, x, y, time| {
             if is_external_file_drag(context).is_some() {
                 context.drag_status(gdk::DragAction::COPY, time);
                 wv.stop_signal_emission_by_name("drag-motion");
+                drag_gen.set(drag_gen.get().wrapping_add(1));
                 if !drag_active.get() {
                     drag_active.set(true);
                     drop_pending.set(false);
@@ -366,16 +369,20 @@ fn attach_file_drop_handler(
     {
         let drag_active = Rc::clone(&drag_active);
         let drop_pending = Rc::clone(&drop_pending);
+        let drag_gen = Rc::clone(&drag_gen);
         webview.connect_drag_leave(move |wv, context, _time| {
             if context.drag_get_source_widget().is_none() && drag_active.get() {
                 drag_active.set(false);
+                let gen = drag_gen.get().wrapping_add(1);
+                drag_gen.set(gen);
                 wv.stop_signal_emission_by_name("drag-leave");
                 let wv = wv.clone();
                 let drag_active = Rc::clone(&drag_active);
                 let drop_pending = Rc::clone(&drop_pending);
+                let drag_gen = Rc::clone(&drag_gen);
                 // GTK3 emits drag-leave right before drag-drop; delay cleanup so drops aren't disrupted.
-                glib::timeout_add_local_once(Duration::from_millis(150), move || {
-                    if !drag_active.get() && !drop_pending.get() {
+                glib::timeout_add_local_once(Duration::from_millis(200), move || {
+                    if drag_gen.get() == gen && !drag_active.get() && !drop_pending.get() {
                         wv.run_javascript(
                             &drag_hover_script(false, 0, 0),
                             gio::Cancellable::NONE,
@@ -391,10 +398,12 @@ fn attach_file_drop_handler(
         let drop_coords = Rc::clone(&drop_coords);
         let drag_active = Rc::clone(&drag_active);
         let drop_pending = Rc::clone(&drop_pending);
+        let drag_gen = Rc::clone(&drag_gen);
         webview.connect_drag_drop(move |wv, context, x, y, time| {
             if let Some(uri_target) = is_external_file_drag(context) {
                 drop_pending.set(true);
                 drag_active.set(false);
+                drag_gen.set(drag_gen.get().wrapping_add(1));
                 drop_coords.set((x, y));
                 wv.drag_get_data(context, &uri_target, time);
                 wv.stop_signal_emission_by_name("drag-drop");
@@ -611,6 +620,10 @@ fn drag_hover_script(entering: bool, x: i32, y: i32) -> String {
             r#"(function() {{
   try {{
     if (typeof DataTransfer === 'undefined') return;
+    if (window.__rustchatDragOverTimer) {{
+      clearInterval(window.__rustchatDragOverTimer);
+      window.__rustchatDragOverTimer = null;
+    }}
     var vw = window.innerWidth || 800;
     var vh = window.innerHeight || 600;
     var dropX = Math.max(0, Math.min(vw - 1, {x}));
@@ -623,13 +636,18 @@ fn drag_hover_script(entering: bool, x: i32, y: i32) -> String {
         dropY = Math.round(mr.top + mr.height / 2);
       }}
     }}
-    var target = document.elementFromPoint(dropX, dropY);
-    if (target && target.closest && target.closest('#side') && mainEl) {{
-      target = mainEl;
+    function resolveTarget() {{
+      var el = document.elementFromPoint(dropX, dropY);
+      if (el && el.closest && el.closest('#side') && mainEl) {{
+        el = mainEl;
+      }}
+      return el || mainEl || document.querySelector('#app') || document.body;
     }}
-    target = target || mainEl || document.querySelector('#app') || document.body;
+    var target = resolveTarget();
     if (!target) return;
-    window.__rustchatBeforeOverlayEl = target;
+    if (!window.__rustchatBeforeOverlayEl) {{
+      window.__rustchatBeforeOverlayEl = target;
+    }}
     var dt = new DataTransfer();
     dt.items.add(new File([], 'drag', {{ type: 'application/octet-stream' }}));
     function makeDrag(type) {{
@@ -655,12 +673,20 @@ fn drag_hover_script(entering: bool, x: i32, y: i32) -> String {
     }}
     target.dispatchEvent(makeDrag('dragenter'));
     target.dispatchEvent(makeDrag('dragover'));
+    window.__rustchatDragOverTimer = setInterval(function() {{
+      var el = resolveTarget();
+      if (el) el.dispatchEvent(makeDrag('dragover'));
+    }}, 80);
   }} catch (_) {{}}
 }})();"#
         )
     } else {
         r#"(function() {
   try {
+    if (window.__rustchatDragOverTimer) {
+      clearInterval(window.__rustchatDragOverTimer);
+      window.__rustchatDragOverTimer = null;
+    }
     var prev = window.__rustchatBeforeOverlayEl;
     window.__rustchatBeforeOverlayEl = null;
     var mainEl = document.querySelector('#main');
@@ -763,10 +789,19 @@ fn file_drop_script(files: &[DroppedFilePayload], x: i32, y: i32) -> String {
     return ev;
   }}
   function performDrop(target) {{
+    if (window.__rustchatDragOverTimer) {{
+      clearInterval(window.__rustchatDragOverTimer);
+      window.__rustchatDragOverTimer = null;
+    }}
     window.__rustchatBeforeOverlayEl = null;
     if (!target) return;
+    target.dispatchEvent(makeDragEvent('dragenter'));
     target.dispatchEvent(makeDragEvent('dragover'));
-    target.dispatchEvent(makeDragEvent('drop'));
+    setTimeout(function() {{
+      var finalTarget = resolveTarget() || target;
+      finalTarget.dispatchEvent(makeDragEvent('dragover'));
+      finalTarget.dispatchEvent(makeDragEvent('drop'));
+    }}, 60);
   }}
   var beforeEl = window.__rustchatBeforeOverlayEl || null;
   var cur = resolveTarget();
@@ -786,7 +821,7 @@ fn file_drop_script(files: &[DroppedFilePayload], x: i32, y: i32) -> String {
       performDrop(next);
       return;
     }}
-    if (attempts >= 15) {{
+    if (attempts >= 20) {{
       performDrop(next || cur);
       return;
     }}
@@ -909,11 +944,14 @@ mod tests {
     fn test_drag_hover_script() {
         let enter_js = drag_hover_script(true, 400, 300);
         assert!(enter_js.contains("__rustchatBeforeOverlayEl"));
+        assert!(enter_js.contains("__rustchatDragOverTimer"));
+        assert!(enter_js.contains("setInterval"));
         assert!(enter_js.contains("dragenter"));
         assert!(enter_js.contains("dragover"));
         assert!(enter_js.contains("DataTransfer"));
 
         let leave_js = drag_hover_script(false, 0, 0);
+        assert!(leave_js.contains("clearInterval"));
         assert!(leave_js.contains("dragleave"));
         assert!(leave_js.contains("__rustchatBeforeOverlayEl = null"));
     }
