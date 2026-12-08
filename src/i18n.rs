@@ -419,6 +419,26 @@ impl Language {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn banner_drop_too_large(self, max_mb: usize) -> String {
+        match self {
+            Self::En => format!(
+                "Dropped files exceed the {max_mb} MB drag-and-drop limit. Use the attach (+) button instead."
+            ),
+            Self::Id => format!(
+                "Ukuran file melebihi batas drag-and-drop {max_mb} MB. Gunakan tombol lampirkan (+) saja."
+            ),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn banner_drop_read_failed(self) -> &'static str {
+        match self {
+            Self::En => "Failed to read dropped file.",
+            Self::Id => "Gagal membaca file yang di-drop.",
+        }
+    }
+
     pub fn cli_help(self, version: &str, config_path: &Path, download_base: &Path) -> String {
         match self {
             Self::En => format!(
@@ -601,5 +621,14 @@ mod tests {
             en.banner_autostart_disabled(),
             id.banner_autostart_disabled()
         );
+        #[cfg(target_os = "linux")]
+        {
+            assert!(!en.banner_drop_too_large(64).is_empty());
+            assert!(!id.banner_drop_too_large(64).is_empty());
+            assert_ne!(en.banner_drop_too_large(64), id.banner_drop_too_large(64));
+            assert!(!en.banner_drop_read_failed().is_empty());
+            assert!(!id.banner_drop_read_failed().is_empty());
+            assert_ne!(en.banner_drop_read_failed(), id.banner_drop_read_failed());
+        }
     }
 }
