@@ -52,9 +52,19 @@ impl Language {
     }
 
     pub fn tooltip_reload(self) -> &'static str {
-        match self {
-            Self::En => "Reload (Ctrl+R)",
-            Self::Id => "Muat Ulang (Ctrl+R)",
+        #[cfg(target_os = "macos")]
+        {
+            match self {
+                Self::En => "Reload (Cmd+R)",
+                Self::Id => "Muat Ulang (Cmd+R)",
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            match self {
+                Self::En => "Reload (Ctrl+R)",
+                Self::Id => "Muat Ulang (Ctrl+R)",
+            }
         }
     }
 
@@ -87,16 +97,36 @@ impl Language {
     }
 
     pub fn tooltip_enable_privacy_blur(self) -> &'static str {
-        match self {
-            Self::En => "Enable Privacy Blur (Ctrl+Shift+B)",
-            Self::Id => "Aktifkan Mode Privasi Blur (Ctrl+Shift+B)",
+        #[cfg(target_os = "macos")]
+        {
+            match self {
+                Self::En => "Enable Privacy Blur (Cmd+Shift+B)",
+                Self::Id => "Aktifkan Mode Privasi Blur (Cmd+Shift+B)",
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            match self {
+                Self::En => "Enable Privacy Blur (Ctrl+Shift+B)",
+                Self::Id => "Aktifkan Mode Privasi Blur (Ctrl+Shift+B)",
+            }
         }
     }
 
     pub fn tooltip_disable_privacy_blur(self) -> &'static str {
-        match self {
-            Self::En => "Disable Privacy Blur (Ctrl+Shift+B)",
-            Self::Id => "Nonaktifkan Mode Privasi Blur (Ctrl+Shift+B)",
+        #[cfg(target_os = "macos")]
+        {
+            match self {
+                Self::En => "Disable Privacy Blur (Cmd+Shift+B)",
+                Self::Id => "Nonaktifkan Mode Privasi Blur (Cmd+Shift+B)",
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            match self {
+                Self::En => "Disable Privacy Blur (Ctrl+Shift+B)",
+                Self::Id => "Nonaktifkan Mode Privasi Blur (Ctrl+Shift+B)",
+            }
         }
     }
 
@@ -395,6 +425,20 @@ impl Language {
         match self {
             Self::En => format!("Update verified and saved to {}", path.display()),
             Self::Id => format!("Pembaruan terverifikasi dan tersimpan di {}", path.display()),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn banner_update_dmg_opened(self, path: &Path) -> String {
+        match self {
+            Self::En => format!(
+                "Update image opened: {} — drag RustChat to Applications to finish updating.",
+                path.display()
+            ),
+            Self::Id => format!(
+                "Installer dibuka: {} — seret RustChat ke Applications untuk menyelesaikan pembaruan.",
+                path.display()
+            ),
         }
     }
 
@@ -898,5 +942,12 @@ mod tests {
             en.banner_no_inactive_profiles(),
             id.banner_no_inactive_profiles()
         );
+        #[cfg(target_os = "macos")]
+        {
+            assert_ne!(
+                en.banner_update_dmg_opened(Path::new("/tmp/rustchat.dmg")),
+                id.banner_update_dmg_opened(Path::new("/tmp/rustchat.dmg"))
+            );
+        }
     }
 }

@@ -80,10 +80,38 @@ jobs:
           name: windows-installer
           path: target/rustchat_*_x64-setup.exe
 
+  build-macos:
+    name: Build macOS Universal DMG
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build macOS Universal .dmg (ad-hoc signed)
+        run: ./packaging/macos/build-dmg.sh
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: target/rustchat_*_universal.dmg
+
   publish:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
-    needs: [build-deb, build-windows]
+    needs: [build-deb, build-windows, build-macos]
     steps:
       - name: Download build artifacts
         uses: actions/download-artifact@v4
@@ -106,6 +134,9 @@ jobs:
             - **Linux `amd64` (`.deb`)**: tested on Debian/Ubuntu.
             - **Windows `x64` (`_x64-setup.exe`)**: tested on Windows 10/11.
             - **Linux `arm64` (`.deb`)**: **untested** on real hardware (compiled and unit-tested in CI only).
+            - **macOS Universal (`_universal.dmg`, Apple Silicon + Intel, ad-hoc signed)**: **untested** on real hardware (compiled and unit-tested in CI only).
 
-            Please report any issues (especially on Linux `arm64`) via GitHub Issues.
+            **macOS Gatekeeper note:** Because this `.dmg` uses ad-hoc signing (`codesign --sign -`), macOS may warn that the developer cannot be verified. After dragging `RustChat.app` to `Applications`, run `xattr -cr /Applications/RustChat.app` in Terminal or allow it in **System Settings -> Privacy & Security**.
+
+            Please report any issues (especially on Linux `arm64` and macOS) via GitHub Issues.
           files: dist/*

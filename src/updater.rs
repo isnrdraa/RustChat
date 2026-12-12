@@ -42,6 +42,8 @@ pub enum UpdateInstallOutcome {
     LinuxManualInstall { file_path: PathBuf },
     #[cfg(target_os = "windows")]
     WindowsInstallerLaunched,
+    #[cfg(target_os = "macos")]
+    MacOsDmgOpened { file_path: PathBuf },
     OpenReleasePage(String),
     Failed(String),
 }
@@ -244,7 +246,17 @@ fn install_verified_package(_info: &UpdateInfo, dest_path: PathBuf) -> UpdateIns
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+#[cfg(target_os = "macos")]
+fn install_verified_package(_info: &UpdateInfo, dest_path: PathBuf) -> UpdateInstallOutcome {
+    match Command::new("open").arg(&dest_path).spawn() {
+        Ok(_) => UpdateInstallOutcome::MacOsDmgOpened {
+            file_path: dest_path,
+        },
+        Err(err) => UpdateInstallOutcome::Failed(err.to_string()),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 fn install_verified_package(info: &UpdateInfo, _dest_path: PathBuf) -> UpdateInstallOutcome {
     UpdateInstallOutcome::OpenReleasePage(info.html_url.clone())
 }
@@ -402,6 +414,7 @@ fn select_asset_for_target(
         ("linux", "x86_64") => "_amd64.deb",
         ("linux", "aarch64") => "_arm64.deb",
         ("windows", "x86_64") => "_x64-setup.exe",
+        ("macos", "aarch64") | ("macos", "x86_64") => "_universal.dmg",
         _ => return None,
     };
 
@@ -484,6 +497,10 @@ mod tests {
                 browser_download_url: "https://github.com/isnrdraa/RustChat/releases/download/v1.2.0/rustchat_1.2.0_x64-setup.exe".to_string(),
             },
             GitHubAsset {
+                name: "rustchat_1.2.0_universal.dmg".to_string(),
+                browser_download_url: "https://github.com/isnrdraa/RustChat/releases/download/v1.2.0/rustchat_1.2.0_universal.dmg".to_string(),
+            },
+            GitHubAsset {
                 name: "SHA256SUMS.txt".to_string(),
                 browser_download_url: "https://github.com/isnrdraa/RustChat/releases/download/v1.2.0/SHA256SUMS.txt".to_string(),
             },
@@ -499,7 +516,13 @@ mod tests {
         let win_x64 = select_asset_for_target(&assets, "windows", "x86_64").expect("win x64");
         assert_eq!(win_x64.name, "rustchat_1.2.0_x64-setup.exe");
 
-        assert!(select_asset_for_target(&assets, "macos", "aarch64").is_none());
+        let mac_arm = select_asset_for_target(&assets, "macos", "aarch64").expect("macos arm64");
+        assert_eq!(mac_arm.name, "rustchat_1.2.0_universal.dmg");
+
+        let mac_x64 = select_asset_for_target(&assets, "macos", "x86_64").expect("macos x64");
+        assert_eq!(mac_x64.name, "rustchat_1.2.0_universal.dmg");
+
+        assert!(select_asset_for_target(&assets, "freebsd", "x86_64").is_none());
     }
 
     #[test]

@@ -1,14 +1,17 @@
 use super::topbar::{topbar_html, TOPBAR_LOGICAL_HEIGHT};
-use super::tray::{WindowsTray, TRAY_QUIT_ID, TRAY_TOGGLE_ID};
-use crate::config::{
-    profile_data_dir, unique_download_path, AppConfig, ThemeMode,
-};
+use super::tray::{DesktopTray, TRAY_QUIT_ID, TRAY_TOGGLE_ID};
+#[cfg(target_os = "windows")]
+use crate::config::profile_data_dir;
+use crate::config::{unique_download_path, AppConfig, ThemeMode};
 use crate::i18n::Language;
 use crate::updater::{self, UpdateCheckOutcome, UpdateInfo, UpdateInstallOutcome};
+#[cfg(target_os = "macos")]
+use crate::web_common::MACOS_USER_AGENT;
+#[cfg(target_os = "windows")]
+use crate::web_common::WINDOWS_USER_AGENT;
 use crate::web_common::{
     background_throttle_script, is_whatsapp_internal_url, parse_unread_count, privacy_blur_script,
     render_app_icon_rgba, send_desktop_notification, theme_sync_script, WHATSAPP_URL,
-    WINDOWS_USER_AGENT,
 };
 use crate::CliOptions;
 use serde::Deserialize;
@@ -16,26 +19,39 @@ use serde_json::json;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
+#[cfg(target_os = "macos")]
+use std::io::Write;
+#[cfg(target_os = "macos")]
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::rc::Rc;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+#[cfg(target_os = "windows")]
 use tao::platform::windows::WindowBuilderExtWindows;
 use tao::window::{Icon, Theme, Window, WindowBuilder};
 use tray_icon::menu::MenuEvent;
+#[cfg(target_os = "macos")]
+use tray_icon::menu::{Menu, PredefinedMenuItem, Submenu};
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::System::Threading::CreateMutexW;
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
 };
-use wry::{
-    MemoryUsageLevel, NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder,
-    WebViewExtWindows,
-};
+#[cfg(target_os = "macos")]
+use wry::{WebViewBuilderExtDarwin, WebViewExtDarwin};
+#[cfg(target_os = "windows")]
+use wry::{MemoryUsageLevel, WebViewExtWindows};
+use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
 
+#[cfg(target_os = "windows")]
 const WINDOW_CLASS_NAME: &str = "id.rustchat.App";
+#[cfg(target_os = "windows")]
 const SINGLE_INSTANCE_MUTEX: &str = "Local\\id.rustchat.App";
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -57,6 +73,8 @@ pub enum AppEvent {
     },
     TrayToggle,
     TrayQuit,
+    #[cfg(target_os = "macos")]
+    ActivateWindow,
     NotificationClicked(String),
     UpdateCheckFinished {
         outcome: UpdateCheckOutcome,
@@ -127,7 +145,9 @@ struct AppState {
     last_download_dir: Option<PathBuf>,
     pending_update: Option<UpdateInfo>,
     update_in_progress: bool,
-    tray: Option<WindowsTray>,
+    tray: Option<DesktopTray>,
+    #[cfg(target_os = "macos")]
+    _app_menu: Option<Menu>,
     proxy: EventLoopProxy<AppEvent>,
     enable_devtools: bool,
 }
@@ -155,6 +175,12 @@ pub fn run(opts: CliOptions) -> ExitCode {
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
+    #[cfg(target_os = "macos")]
+    spawn_macos_instance_listener(proxy.clone());
+
+    #[cfg(target_os = "macos")]
+    let app_menu = init_macos_app_menu();
+
     {
         let menu_proxy = proxy.clone();
         MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
@@ -168,18 +194,20 @@ pub fn run(opts: CliOptions) -> ExitCode {
     }
 
     let window_icon = Icon::from_rgba(render_app_icon_rgba(64, false), 64, 64).ok();
-    let window = WindowBuilder::new()
+    let window_builder = WindowBuilder::new()
         .with_title("RustChat")
-        .with_window_classname(WINDOW_CLASS_NAME)
         .with_inner_size(LogicalSize::new(cfg.window_width, cfg.window_height))
         .with_window_icon(window_icon)
         .with_theme(Some(to_tao_theme(cfg.theme)))
-        .with_visible(!opts.start_minimized)
+        .with_visible(!opts.start_minimized);
+    #[cfg(target_os = "windows")]
+    let window_builder = window_builder.with_window_classname(WINDOW_CLASS_NAME);
+    let window = window_builder
         .build(&event_loop)
-        .expect("Failed to create Windows window");
+        .expect("Failed to create application window");
 
     let mut tray = if opts.enable_tray {
-        match WindowsTray::spawn(startup_lang, proxy.clone()) {
+        match DesktopTray::spawn(startup_lang, proxy.clone()) {
             Ok(t) => Some(t),
             Err(err) => {
                 eprintln!("{err}");
@@ -200,12 +228,17 @@ pub fn run(opts: CliOptions) -> ExitCode {
 
     let started_hidden = opts.start_minimized && tray.is_some();
 
-    let ui_shell_dir = dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("rustchat")
-        .join("ui-shell");
-    let _ = fs::create_dir_all(&ui_shell_dir);
-    let mut topbar_context = WebContext::new(Some(ui_shell_dir));
+    #[cfg(target_os = "windows")]
+    let mut topbar_context = {
+        let ui_shell_dir = dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("rustchat")
+            .join("ui-shell");
+        let _ = fs::create_dir_all(&ui_shell_dir);
+        WebContext::new(Some(ui_shell_dir))
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut topbar_context = WebContext::new(None);
 
     let topbar_proxy = proxy.clone();
     let topbar_rect = compute_topbar_rect(&window, false);
@@ -235,6 +268,8 @@ pub fn run(opts: CliOptions) -> ExitCode {
         pending_update: None,
         update_in_progress: false,
         tray,
+        #[cfg(target_os = "macos")]
+        _app_menu: app_menu,
         proxy: proxy.clone(),
         enable_devtools: opts.enable_devtools,
     };
@@ -302,13 +337,18 @@ pub fn run(opts: CliOptions) -> ExitCode {
                 }
                 AppEvent::DownloadFinished { path, dir, success } => {
                     let lang = state.config.borrow().resolved_language();
+                    let engine = if cfg!(target_os = "macos") {
+                        "WKWebView"
+                    } else {
+                        "WebView2"
+                    };
                     let msg = if success {
                         match path {
                             Some(ref p) => lang.download_saved(p),
                             None => lang.download_finished_in(&dir),
                         }
                     } else {
-                        lang.download_failed("WebView2")
+                        lang.download_failed(engine)
                     };
                     if success {
                         state.last_download_dir = Some(dir);
@@ -331,6 +371,8 @@ pub fn run(opts: CliOptions) -> ExitCode {
                     save_window_size(&state);
                     *control_flow = ControlFlow::Exit;
                 }
+                #[cfg(target_os = "macos")]
+                AppEvent::ActivateWindow => show_and_focus_window(&mut state),
                 AppEvent::NotificationClicked(profile_id) => {
                     show_and_focus_window(&mut state);
                     let exists = state
@@ -350,9 +392,19 @@ pub fn run(opts: CliOptions) -> ExitCode {
                 AppEvent::UpdateInstallFinished(outcome) => {
                     state.update_in_progress = false;
                     match outcome {
+                        #[cfg(target_os = "windows")]
                         UpdateInstallOutcome::WindowsInstallerLaunched => {
                             save_window_size(&state);
                             *control_flow = ControlFlow::Exit;
+                        }
+                        #[cfg(target_os = "macos")]
+                        UpdateInstallOutcome::MacOsDmgOpened { file_path } => {
+                            let msg = state
+                                .config
+                                .borrow()
+                                .resolved_language()
+                                .banner_update_dmg_opened(&file_path);
+                            push_topbar_state(&state, Some(&msg), false);
                         }
                         UpdateInstallOutcome::OpenReleasePage(url) => {
                             open_external_url(&url);
@@ -369,11 +421,21 @@ pub fn run(opts: CliOptions) -> ExitCode {
                     }
                 }
             },
+            #[cfg(target_os = "macos")]
+            Event::Reopen {
+                has_visible_windows,
+                ..
+            } => {
+                if !has_visible_windows {
+                    show_and_focus_window(&mut state);
+                }
+            }
             _ => {}
         }
     });
 }
 
+#[cfg(target_os = "windows")]
 fn activate_existing_instance() -> bool {
     let mutex_name = to_wide_null(SINGLE_INSTANCE_MUTEX);
     let handle = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
@@ -398,8 +460,101 @@ fn activate_existing_instance() -> bool {
     false
 }
 
+#[cfg(target_os = "windows")]
 fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(target_os = "macos")]
+fn macos_instance_socket_path() -> PathBuf {
+    let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
+    let sanitized: String = user
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    std::env::temp_dir().join(format!("id.rustchat.App.{sanitized}.sock"))
+}
+
+#[cfg(target_os = "macos")]
+fn activate_existing_instance() -> bool {
+    let sock_path = macos_instance_socket_path();
+    if let Ok(mut stream) = UnixStream::connect(&sock_path) {
+        let _ = stream.write_all(b"activate\n");
+        return true;
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_macos_instance_listener(proxy: EventLoopProxy<AppEvent>) {
+    let sock_path = macos_instance_socket_path();
+    let _ = fs::remove_file(&sock_path);
+    match UnixListener::bind(&sock_path) {
+        Ok(listener) => {
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if stream.is_ok() {
+                        let _ = proxy.send_event(AppEvent::ActivateWindow);
+                    }
+                }
+            });
+        }
+        Err(err) => {
+            eprintln!("Failed to bind single-instance socket: {err}");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn init_macos_app_menu() -> Option<Menu> {
+    let app_menu = Submenu::with_items(
+        "RustChat",
+        true,
+        &[
+            &PredefinedMenuItem::about(None, None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::services(None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::hide(None),
+            &PredefinedMenuItem::hide_others(None),
+            &PredefinedMenuItem::show_all(None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::quit(None),
+        ],
+    )
+    .ok()?;
+
+    let edit_menu = Submenu::with_items(
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(None),
+            &PredefinedMenuItem::redo(None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::cut(None),
+            &PredefinedMenuItem::copy(None),
+            &PredefinedMenuItem::paste(None),
+            &PredefinedMenuItem::select_all(None),
+        ],
+    )
+    .ok()?;
+
+    let window_menu = Submenu::with_items(
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(None),
+            &PredefinedMenuItem::maximize(None),
+            &PredefinedMenuItem::fullscreen(None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::close_window(None),
+        ],
+    )
+    .ok()?;
+
+    let menu = Menu::with_items(&[&app_menu, &edit_menu, &window_menu]).ok()?;
+    menu.init_for_nsapp();
+    Some(menu)
 }
 
 fn show_and_focus_window(state: &mut AppState) {
@@ -420,6 +575,7 @@ fn set_background_throttled(state: &mut AppState, paused: bool) {
     sync_profile_memory_levels(state);
 }
 
+#[cfg(target_os = "windows")]
 fn sync_profile_memory_levels(state: &AppState) {
     let active_id = state.config.borrow().active_profile_id.clone();
     for (id, pv) in &state.profile_views {
@@ -436,6 +592,11 @@ fn sync_profile_memory_levels(state: &AppState) {
         MemoryUsageLevel::Normal
     };
     let _ = state.topbar_webview.set_memory_usage_level(topbar_level);
+}
+
+#[cfg(not(target_os = "windows"))]
+fn sync_profile_memory_levels(state: &AppState) {
+    let _ = (state, state.window_hidden);
 }
 
 fn to_tao_theme(theme: ThemeMode) -> Theme {
@@ -493,7 +654,7 @@ fn relayout_webviews(state: &AppState) {
 
 fn select_profile(state: &mut AppState, profile_id: &str) {
     if !state.profile_views.contains_key(profile_id) {
-        let created = create_windows_profile_webview(state, profile_id);
+        let created = create_profile_webview(state, profile_id);
         state.profile_views.insert(profile_id.to_string(), created);
     }
 
@@ -516,10 +677,15 @@ fn select_profile(state: &mut AppState, profile_id: &str) {
     sync_profile_memory_levels(state);
 }
 
-fn create_windows_profile_webview(state: &AppState, profile_id: &str) -> ProfileWebView {
-    let data_dir = profile_data_dir(profile_id);
-    let _ = fs::create_dir_all(&data_dir);
-    let mut context = WebContext::new(Some(data_dir));
+fn create_profile_webview(state: &AppState, profile_id: &str) -> ProfileWebView {
+    #[cfg(target_os = "windows")]
+    let mut context = {
+        let data_dir = profile_data_dir(profile_id);
+        let _ = fs::create_dir_all(&data_dir);
+        WebContext::new(Some(data_dir))
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut context = WebContext::new(None);
 
     let (theme, blur) = (state.config.borrow().theme, state.privacy_blur);
     let init_js = build_whatsapp_init_script(theme, blur);
@@ -536,13 +702,22 @@ fn create_windows_profile_webview(state: &AppState, profile_id: &str) -> Profile
     let last_dl_dir = Rc::new(RefCell::new(None::<PathBuf>));
     let last_dl_dir_done = Rc::clone(&last_dl_dir);
 
-    let webview = WebViewBuilder::new_with_web_context(&mut context)
+    let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_url(WHATSAPP_URL)
-        .with_user_agent(WINDOWS_USER_AGENT)
         .with_devtools(state.enable_devtools)
+        .with_back_forward_navigation_gestures(false)
         .with_background_color(theme_bg_rgba(theme))
         .with_bounds(compute_content_rect(&state.window))
-        .with_initialization_script(init_js)
+        .with_initialization_script(init_js);
+
+    #[cfg(target_os = "windows")]
+    let builder = builder.with_user_agent(WINDOWS_USER_AGENT);
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .with_user_agent(MACOS_USER_AGENT)
+        .with_data_store_identifier(crate::config::profile_data_store_uuid(profile_id));
+
+    let webview = builder
         .with_navigation_handler(|url| {
             if is_whatsapp_internal_url(&url) {
                 true
@@ -644,7 +819,9 @@ fn build_whatsapp_init_script(theme: ThemeMode, privacy_blur: bool) -> String {
       window.ipc.postMessage(JSON.stringify({{ type: 'shortcut', action: 'reload' }}));
       return;
     }}
-    if (!e.ctrlKey) return;
+    var isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || '');
+    var modKey = isMac ? e.metaKey : e.ctrlKey;
+    if (!modKey) return;
     if (e.shiftKey && (e.key === 'b' || e.key === 'B')) {{
       e.preventDefault();
       window.ipc.postMessage(JSON.stringify({{ type: 'shortcut', action: 'toggle_blur' }}));
@@ -744,6 +921,11 @@ fn handle_topbar_ipc(state: &mut AppState, raw: &str) {
                     state.profile_views.remove(&active_id);
                     state.unread_counts.remove(&active_id);
                     AppConfig::delete_profile_storage(&active_id);
+                    #[cfg(target_os = "macos")]
+                    WebView::remove_data_store(
+                        &crate::config::profile_data_store_uuid(&active_id),
+                        |_| {},
+                    );
                     let next_id = state.config.borrow().active_profile_id.clone();
                     select_profile(state, &next_id);
                     push_topbar_state(state, None, false);
@@ -1481,7 +1663,10 @@ fn save_window_size(state: &AppState) {
 }
 
 fn open_external_url(url: &str) {
+    #[cfg(target_os = "windows")]
     let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("open").arg(url).spawn();
 }
 
 fn open_directory(path: &Path) {
@@ -1492,5 +1677,8 @@ fn open_directory(path: &Path) {
         );
         return;
     }
+    #[cfg(target_os = "windows")]
     let _ = Command::new("explorer").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("open").arg(path).spawn();
 }

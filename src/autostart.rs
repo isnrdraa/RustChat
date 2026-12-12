@@ -1,5 +1,5 @@
 use std::path::Path;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::path::PathBuf;
 
 /// Builds the XDG `.desktop` entry contents for `~/.config/autostart/rustchat.desktop`.
@@ -26,6 +26,54 @@ pub fn build_windows_run_value(exe_path: &Path) -> String {
     format!("\"{}\" --start-minimized", exe_path.display())
 }
 
+fn xml_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Builds the macOS LaunchAgent `.plist` contents for `~/Library/LaunchAgents/id.rustchat.app.plist`.
+#[allow(dead_code)]
+pub fn build_macos_launch_agent_plist(exe_path: &Path) -> String {
+    let escaped_exe = xml_escape(&exe_path.display().to_string());
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>id.rustchat.app</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{escaped_exe}</string>
+    <string>--start-minimized</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+"#
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn autostart_plist_path() -> PathBuf {
+    let fallback_home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    fallback_home
+        .join("Library")
+        .join("LaunchAgents")
+        .join("id.rustchat.app.plist")
+}
+
 #[cfg(target_os = "linux")]
 fn autostart_desktop_path() -> PathBuf {
     let fallback_home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -47,7 +95,12 @@ pub fn is_enabled() -> bool {
         windows_impl::is_enabled()
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    {
+        autostart_plist_path().exists()
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         false
     }
@@ -79,7 +132,26 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
         windows_impl::set_enabled(enabled)
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    {
+        let path = autostart_plist_path();
+        if enabled {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create LaunchAgents directory: {e}"))?;
+            }
+            let exe = std::env::current_exe()
+                .unwrap_or_else(|_| PathBuf::from("/Applications/RustChat.app/Contents/MacOS/rustchat"));
+            std::fs::write(&path, build_macos_launch_agent_plist(&exe))
+                .map_err(|e| format!("Failed to write LaunchAgent plist: {e}"))?;
+        } else if path.exists() {
+            std::fs::remove_file(&path)
+                .map_err(|e| format!("Failed to remove LaunchAgent plist: {e}"))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         let _ = enabled;
         Err("Autostart is not supported on this platform.".to_string())
@@ -209,5 +281,16 @@ mod tests {
         let val = build_windows_run_value(Path::new(r"C:\Users\User\AppData\Local\Programs\RustChat\rustchat.exe"));
         assert!(val.starts_with('"'));
         assert!(val.ends_with("--start-minimized"));
+    }
+
+    #[test]
+    fn test_build_macos_launch_agent_plist() {
+        let plist = build_macos_launch_agent_plist(Path::new(
+            "/Applications/RustChat & Test.app/Contents/MacOS/rustchat",
+        ));
+        assert!(plist.contains("<string>id.rustchat.app</string>"));
+        assert!(plist.contains("RustChat &amp; Test.app/Contents/MacOS/rustchat"));
+        assert!(plist.contains("<string>--start-minimized</string>"));
+        assert!(plist.contains("<key>RunAtLoad</key>"));
     }
 }

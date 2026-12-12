@@ -1,5 +1,6 @@
 use crate::i18n::Language;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -119,6 +120,17 @@ pub fn profile_cache_dir(profile_id: &str) -> PathBuf {
         .join(APP_DIR_NAME)
         .join("profiles")
         .join(profile_id)
+}
+
+/// Derives a deterministic RFC 4122 UUID-like 16-byte identifier for a profile's `WKWebsiteDataStore` on macOS 14+.
+#[allow(dead_code)]
+pub fn profile_data_store_uuid(profile_id: &str) -> [u8; 16] {
+    let digest = Sha256::digest(format!("id.rustchat.App:profile:{profile_id}").as_bytes());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    bytes
 }
 
 /// Returns the default base directory for downloads (`~/Downloads/RustChat`).
@@ -716,5 +728,16 @@ name = "Default"
         assert!(toml_str.contains("auto_check_updates = false"));
         let parsed_disabled: AppConfig = toml::from_str(&toml_str).expect("deserialize");
         assert!(!parsed_disabled.auto_check_updates);
+    }
+
+    #[test]
+    fn test_profile_data_store_uuid_deterministic_and_unique() {
+        let a1 = profile_data_store_uuid("default");
+        let a2 = profile_data_store_uuid("default");
+        let b = profile_data_store_uuid("kerja");
+        assert_eq!(a1, a2);
+        assert_ne!(a1, b);
+        assert_eq!(a1[6] >> 4, 5);
+        assert_eq!(a1[8] >> 6, 0b10);
     }
 }

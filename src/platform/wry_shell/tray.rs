@@ -3,14 +3,17 @@ use crate::i18n::Language;
 use crate::web_common::render_app_icon_rgba;
 use tao::event_loop::EventLoopProxy;
 use tray_icon::menu::{Menu, MenuId, MenuItem, PredefinedMenuItem};
+#[cfg(target_os = "windows")]
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
 };
+#[cfg(not(target_os = "windows"))]
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 pub const TRAY_TOGGLE_ID: &str = "tray.toggle";
 pub const TRAY_QUIT_ID: &str = "tray.quit";
 
-pub struct WindowsTray {
+pub struct DesktopTray {
     tray_icon: TrayIcon,
     toggle_item: MenuItem,
     quit_item: MenuItem,
@@ -21,7 +24,7 @@ pub struct WindowsTray {
     total_unread: u32,
 }
 
-impl WindowsTray {
+impl DesktopTray {
     pub fn spawn(lang: Language, proxy: EventLoopProxy<AppEvent>) -> Result<Self, String> {
         let toggle_item =
             MenuItem::with_id(MenuId::new(TRAY_TOGGLE_ID), lang.tray_hide(), true, None);
@@ -40,10 +43,11 @@ impl WindowsTray {
             .with_menu(Box::new(menu))
             .with_tooltip(lang.tray_tooltip(0))
             .with_icon(icon_normal.clone())
-            .with_menu_on_left_click(false)
+            .with_menu_on_left_click(cfg!(target_os = "macos"))
             .build()
-            .map_err(|e| format!("Failed to build Windows tray icon: {e}"))?;
+            .map_err(|e| format!("Failed to build system tray icon: {e}"))?;
 
+        #[cfg(target_os = "windows")]
         TrayIconEvent::set_event_handler(Some(move |event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -54,6 +58,8 @@ impl WindowsTray {
                 let _ = proxy.send_event(AppEvent::TrayToggle);
             }
         }));
+        #[cfg(not(target_os = "windows"))]
+        let _ = proxy;
 
         Ok(Self {
             tray_icon,

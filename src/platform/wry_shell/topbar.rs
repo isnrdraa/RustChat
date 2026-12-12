@@ -1,6 +1,6 @@
 pub const TOPBAR_LOGICAL_HEIGHT: f64 = 44.0;
 
-/// Returns the self-contained HTML/CSS/JS shell for the 44px Windows topbar and modal overlays.
+/// Returns the self-contained HTML/CSS/JS shell for the 44px desktop (Windows/macOS) topbar and modal overlays.
 pub fn topbar_html() -> &'static str {
     r##"<!DOCTYPE html>
 <html lang="en">
@@ -669,7 +669,9 @@ pub fn topbar_html() -> &'static str {
       post({ type: 'shortcut', action: 'reload' });
       return;
     }
-    if (!e.ctrlKey) return;
+    var isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || '');
+    var modKey = isMac ? e.metaKey : e.ctrlKey;
+    if (!modKey) return;
     if (e.shiftKey && (e.key === 'b' || e.key === 'B')) {
       e.preventDefault();
       post({ type: 'shortcut', action: 'toggle_blur' });

@@ -4,8 +4,8 @@ use std::process::ExitCode;
 #[cfg(target_os = "linux")]
 mod linux;
 
-#[cfg(target_os = "windows")]
-mod windows;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+mod wry_shell;
 
 pub fn run(opts: CliOptions, program_arg: &str) -> ExitCode {
     #[cfg(target_os = "linux")]
@@ -13,13 +13,13 @@ pub fn run(opts: CliOptions, program_arg: &str) -> ExitCode {
         linux::run(opts, program_arg)
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         let _ = program_arg;
-        windows::run(opts)
+        wry_shell::run(opts)
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         let _ = (opts, program_arg);
         eprintln!("Unsupported operating system.");
